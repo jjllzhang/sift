@@ -112,8 +112,8 @@ enum Cmd {
     /// Run the legacy benchmark suite by spawning a fresh isolated subprocess per configuration
     /// so every Peak RSS measurement is unpolluted, and aggregate JSON/CSV/Markdown reports.
     Suite {
-        /// Output directory for JSON, CSV, and Markdown reports.
-        #[arg(long, default_value = "results")]
+        /// Output directory for JSON, CSV, and Markdown reports (defaults outside tracked results/).
+        #[arg(long, default_value = "target/bench-legacy-out")]
         out_dir: PathBuf,
         #[arg(long, default_value_t = 3)]
         reps: usize,
@@ -1125,11 +1125,7 @@ completeness_ok,transcript_sync_ok,proof_parse_ok"
     Ok(())
 }
 
-fn write_cap128_csv(
-    records: &[BenchmarkRecord],
-    path: &Path,
-    allow_overwrite: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn render_cap128_csv(records: &[BenchmarkRecord]) -> Result<String, std::fmt::Error> {
     let mut csv = String::new();
     writeln!(
         csv,
@@ -1215,6 +1211,15 @@ completeness_ok,transcript_sync_ok,proof_parse_ok"
             r.proof_parse_ok,
         )?;
     }
+    Ok(csv)
+}
+
+fn write_cap128_csv(
+    records: &[BenchmarkRecord],
+    path: &Path,
+    allow_overwrite: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let csv = render_cap128_csv(records)?;
     write_file_atomic(path, &csv, allow_overwrite)?;
     Ok(())
 }
@@ -2287,22 +2292,104 @@ mod tests {
     #[test]
     fn committed_summary_json_matches_committed_markdown_report() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let plans = load_all_plans(root.join("repro/data/cap128.json")).expect("load cap128.json");
+        assert_eq!(plans.len(), 20);
+
         let summary_text =
             fs::read_to_string(root.join("results/benchmark_summary.json")).expect("read summary");
         let report: SuiteReport = serde_json::from_str(&summary_text).expect("parse SuiteReport");
-        assert_eq!(report.title, REPORT_TITLE);
+        assert_eq!(report.title, CAP128_REPORT_TITLE);
         assert!(!report.provenance_note.is_empty());
         assert_eq!(report.git_commit.len(), 40);
+        assert!(report.git_commit.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(report.git_tree.len(), 40);
-        assert!(!report.records.is_empty());
-        for rec in &report.records {
+        assert!(report.git_tree.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(report.pow_bits, 0);
+        assert_eq!(report.records.len(), 20);
+
+        // Verify strict ordering by (d, r0_den) ascending matching cap128.json.
+        let order_keys: Vec<(usize, usize)> =
+            report.records.iter().map(|r| (r.d, r.r0_den)).collect();
+        let mut sorted_keys = order_keys.clone();
+        sorted_keys.sort();
+        assert_eq!(
+            order_keys, sorted_keys,
+            "committed cap128 records must be ordered by (m, r0_den) ascending"
+        );
+
+        // Verify results/raw/ contains exactly 60 raw JSON files (20 configs x 3 reps).
+        let raw_dir = root.join("results/raw");
+        let raw_entries: Vec<PathBuf> = fs::read_dir(&raw_dir)
+            .expect("read results/raw")
+            .map(|e| e.expect("raw dir entry").path())
+            .collect();
+        assert_eq!(
+            raw_entries.len(),
+            60,
+            "expected exactly 60 raw JSON files in results/raw"
+        );
+
+        let mut recomputed_records = Vec::with_capacity(20);
+        for (plan, rec) in plans.iter().zip(report.records.iter()) {
+            let expected_name = cap128_config_name(plan);
+            assert_eq!(rec.config_name, expected_name);
             assert_eq!(rec.mode, "RBRKS");
+            assert_eq!(rec.policy.as_deref(), Some("cap128"));
+            assert_eq!(rec.hash_backend, Blake3Backend::NAME);
+            assert_eq!(rec.prover_threads, 32);
+            assert_eq!(rec.reps, 3);
+            assert_eq!(rec.ext_degree, plan.ext);
+            assert_eq!(rec.d, plan.d);
+            assert_eq!(rec.r0_den, 1usize << plan.r);
+            assert_eq!(rec.target, plan.target);
+            assert_eq!(rec.g, plan.g);
+            assert_eq!(rec.z, plan.z);
             assert!(rec.security_bits_analytic >= 100.0);
             assert!(rec.completeness_ok && rec.transcript_sync_ok && rec.proof_parse_ok);
+
+            // Re-aggregate the 3 committed raw JSON files.
+            let mut rep_records = Vec::with_capacity(3);
+            for rep in 0..3 {
+                let expected_seed = cap128_default_seed(plan, rep);
+                let raw_path = raw_dir.join(format!("{expected_name}_blake3_32t_rep{rep}.json"));
+                let raw_text = fs::read_to_string(&raw_path)
+                    .unwrap_or_else(|e| panic!("missing raw file {}: {e}", raw_path.display()));
+                let raw_rec: BenchmarkRecord = serde_json::from_str(&raw_text)
+                    .unwrap_or_else(|e| panic!("invalid raw JSON {}: {e}", raw_path.display()));
+                validate_resume_rep_record(
+                    &raw_rec,
+                    &expected_name,
+                    Blake3Backend::NAME,
+                    32,
+                    expected_seed,
+                    &raw_path,
+                )
+                .unwrap_or_else(|e| panic!("raw rep validation failed: {e}"));
+                rep_records.push(raw_rec);
+            }
+            recomputed_records
+                .push(aggregate_rep_records(&rep_records).expect("recompute aggregate"));
         }
-        let rendered = render_markdown(&report).expect("render markdown");
+
+        // Verify re-aggregating all 60 raw JSON files reproduces results/benchmark_summary.json byte-for-byte.
+        let recomputed_report = SuiteReport {
+            records: recomputed_records,
+            ..report.clone()
+        };
+        let recomputed_summary_json =
+            serde_json::to_string_pretty(&recomputed_report).expect("serialize recomputed summary");
+        assert_eq!(recomputed_summary_json, summary_text);
+
+        let rendered_csv =
+            render_cap128_csv(&recomputed_report.records).expect("render cap128 csv");
+        let committed_csv =
+            fs::read_to_string(root.join("results/benchmark_cap128.csv")).expect("read csv");
+        assert_eq!(rendered_csv, committed_csv);
+
+        let rendered_md =
+            render_cap128_markdown(&recomputed_report).expect("render cap128 markdown");
         let committed_md =
             fs::read_to_string(root.join("results/benchmark_report.md")).expect("read report md");
-        assert_eq!(rendered, committed_md);
+        assert_eq!(rendered_md, committed_md);
     }
 }
