@@ -7,7 +7,7 @@ use sift_code::field::{
 };
 use sift_code::hash::{Blake3Backend, HashBackend, Sha3Backend};
 use sift_code::metrics::{BenchmarkRecord, median_f64, median_u64, peak_rss_kib};
-use sift_code::pcs::{Commitment, commit_ext, open_ext, verify_bytes_ext};
+use sift_code::pcs::{Commitment, PcsError, VerifyMetrics, commit_ext, open_ext, verify_bytes_ext};
 use sift_code::plan::{
     CORE_CONFIGS, Plan, cap128_config_name, find_config_spec, load_all_plans, select_cap128_plan,
     select_cap128_plans_max_r, select_plan,
@@ -363,6 +363,47 @@ fn run_single_plan(
     }
 }
 
+const VERIFY_CPU_WARM_MS: u64 = 40;
+const VERIFY_WARMUP_ITERS: usize = 5;
+const VERIFY_SAMPLE_ITERS: usize = 11;
+
+fn warm_cpu_slice(duration_ms: u64) {
+    let t = std::time::Instant::now();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    while t.elapsed() < std::time::Duration::from_millis(duration_ms) {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+    }
+    std::hint::black_box(x);
+}
+
+/// Measure steady-state verification time (median-by-total over `VERIFY_SAMPLE_ITERS` after
+/// untimed warmups) so `schedutil` frequency scaling and cold thread wakeup do not skew 1T vs 32T.
+fn measure_verify_steady_state<H: HashBackend, E: ExtField>(
+    plan: &Plan,
+    cm_bytes: &[u8],
+    z: &[E],
+    y: E,
+    proof_bytes: &[u8],
+    parallel: bool,
+) -> Result<VerifyMetrics, PcsError> {
+    for _ in 0..VERIFY_WARMUP_ITERS {
+        let _ = verify_bytes_ext::<H, E>(plan, cm_bytes, z, y, proof_bytes, parallel)?;
+    }
+    let mut samples = Vec::with_capacity(VERIFY_SAMPLE_ITERS);
+    for _ in 0..VERIFY_SAMPLE_ITERS {
+        samples.push(verify_bytes_ext::<H, E>(
+            plan,
+            cm_bytes,
+            z,
+            y,
+            proof_bytes,
+            parallel,
+        )?);
+    }
+    samples.sort_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
+    Ok(samples.swap_remove(samples.len() / 2))
+}
+
 fn run_single_typed<H: HashBackend, E: ExtField>(
     plan: &Plan,
     config_name: &str,
@@ -390,10 +431,18 @@ fn run_single_typed<H: HashBackend, E: ExtField>(
     let prover_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(prover_threads)
         .build()?;
-    let verify32_pool = rayon::ThreadPoolBuilder::new().num_threads(32).build()?;
+    // Reuse `prover_pool` for 32T verification when `prover_threads == 32` to avoid holding
+    // 64 OS threads on a 32-core affinity mask.
+    let dedicated_verify32_pool = if prover_threads == 32 {
+        None
+    } else {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(32).build()?;
+        pool.broadcast(|_| {});
+        Some(pool)
+    };
+    let verify32_pool = dedicated_verify32_pool.as_ref().unwrap_or(&prover_pool);
     // Wake worker threads once so one-time OS thread creation does not skew timed sections.
     prover_pool.broadcast(|_| {});
-    verify32_pool.broadcast(|_| {});
 
     let mut commit_total = Vec::with_capacity(reps);
     let mut commit_enc = Vec::with_capacity(reps);
@@ -471,9 +520,13 @@ fn run_single_typed<H: HashBackend, E: ExtField>(
             rep_parse_ok = false;
         }
 
-        let v1_m = verify_bytes_ext::<H, E>(plan, &cm_bytes, &z, y, &proof_bytes, false)?;
-        let v32_m = verify32_pool
-            .install(|| verify_bytes_ext::<H, E>(plan, &cm_bytes, &z, y, &proof_bytes, true))?;
+        warm_cpu_slice(VERIFY_CPU_WARM_MS);
+        let v1_m =
+            measure_verify_steady_state::<H, E>(plan, &cm_bytes, &z, y, &proof_bytes, false)?;
+        verify32_pool.broadcast(|_| warm_cpu_slice(VERIFY_CPU_WARM_MS));
+        let v32_m = verify32_pool.install(|| {
+            measure_verify_steady_state::<H, E>(plan, &cm_bytes, &z, y, &proof_bytes, true)
+        })?;
 
         let rep_sync_ok = v1_m.final_link_hex == op_m.final_link_hex
             && v1_m.final_round_index == op_m.final_round_index

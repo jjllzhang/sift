@@ -50,7 +50,86 @@ fn eq_table_seq<E: ExtField>(z: &[E]) -> Vec<E> {
     out
 }
 
-/// Evaluate MLE of base-field vector `v` at multiple points in a single memory pass using split-eq.
+/// Maximum inner-tile length `2^SPLIT_MAX_D_LO` (256 elements => <= 240 KiB for 39 K3 points,
+/// staying strictly L2-resident and enabling zero-allocation stack scratch buffers).
+const SPLIT_MAX_D_LO: usize = 8;
+const SPLIT_MAX_N_LO: usize = 1usize << SPLIT_MAX_D_LO;
+
+/// Partition `d` variables into `(d_lo, d_mid, d_hi)` with `d_lo <= 8` (L1/L2-hot inner dot
+/// products), `n_hi >= 256` whenever `d >= 16` (ample Rayon parallelism), and tiny total eq tables.
+#[inline]
+fn split_dims(d: usize) -> (usize, usize, usize) {
+    if d >= 16 {
+        let d_lo = SPLIT_MAX_D_LO;
+        let rem = d - d_lo;
+        let d_hi = (rem / 2).max(8).min(rem);
+        let d_mid = rem - d_hi;
+        (d_lo, d_mid, d_hi)
+    } else {
+        let d_lo = (d / 2).min(SPLIT_MAX_D_LO);
+        (d_lo, 0, d - d_lo)
+    }
+}
+
+struct SplitEqTables<E: ExtField> {
+    d_lo: usize,
+    d_mid: usize,
+    eq_lo: Vec<Vec<E>>,
+    eq_mid: Vec<Vec<E>>,
+    eq_hi: Vec<Vec<E>>,
+}
+
+impl<E: ExtField> SplitEqTables<E> {
+    fn build(points: &[&[E]], d: usize) -> Self {
+        let (d_lo, d_mid, d_hi) = split_dims(d);
+        let mid_end = d_lo + d_mid;
+        let parallel_build = points.len() >= 4 && (d_hi >= 9 || d_mid >= 9);
+        let (eq_lo, eq_mid, eq_hi) = if parallel_build {
+            let eq_lo = points
+                .par_iter()
+                .map(|pt| eq_table_seq(&pt[..d_lo]))
+                .collect();
+            let eq_mid = if d_mid == 0 {
+                Vec::new()
+            } else {
+                points
+                    .par_iter()
+                    .map(|pt| eq_table_seq(&pt[d_lo..mid_end]))
+                    .collect()
+            };
+            let eq_hi = points
+                .par_iter()
+                .map(|pt| eq_table_seq(&pt[mid_end..]))
+                .collect();
+            (eq_lo, eq_mid, eq_hi)
+        } else {
+            let eq_lo = points.iter().map(|pt| eq_table_seq(&pt[..d_lo])).collect();
+            let eq_mid = if d_mid == 0 {
+                Vec::new()
+            } else {
+                points
+                    .iter()
+                    .map(|pt| eq_table_seq(&pt[d_lo..mid_end]))
+                    .collect()
+            };
+            let eq_hi = points
+                .iter()
+                .map(|pt| eq_table_seq(&pt[mid_end..]))
+                .collect();
+            (eq_lo, eq_mid, eq_hi)
+        };
+        Self {
+            d_lo,
+            d_mid,
+            eq_lo,
+            eq_mid,
+            eq_hi,
+        }
+    }
+}
+
+/// Evaluate MLE of base-field vector `v` at multiple points in a single memory pass using
+/// L2-resident 3-way split-eq and deferred 192-bit Goldilocks accumulation.
 pub fn mle_multi_f<E: ExtField>(v: &[F], points: &[Vec<E>]) -> Vec<E> {
     if points.is_empty() {
         return Vec::new();
@@ -65,29 +144,41 @@ pub fn mle_multi_f<E: ExtField>(v: &[F], points: &[Vec<E>]) -> Vec<E> {
     }
 
     let num_pts = points.len();
-    let d_lo = (d / 2).min(12);
-    let n_lo = 1usize << d_lo;
+    let pt_slices: Vec<&[E]> = points.iter().map(Vec::as_slice).collect();
+    let eq = SplitEqTables::build(&pt_slices, d);
+    let n_lo = 1usize << eq.d_lo;
+    let n_mid = 1usize << eq.d_mid;
+    let hi_stride = n_mid * n_lo;
 
-    let eq_lo: Vec<Vec<E>> = points.iter().map(|pt| eq_table_seq(&pt[..d_lo])).collect();
-    let eq_hi: Vec<Vec<E>> = points.iter().map(|pt| eq_table_seq(&pt[d_lo..])).collect();
+    let eval_hi = |acc: &mut [E], mid_acc: &mut [E], hi: usize, hi_chunk: &[F]| {
+        if eq.d_mid == 0 {
+            for (p, acc_p) in acc.iter_mut().enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * E::dot_ext_base(&eq.eq_lo[p], hi_chunk);
+            }
+        } else {
+            mid_acc.fill(E::ZERO);
+            for (mid, chunk) in hi_chunk.chunks_exact(n_lo).enumerate() {
+                for (p, mid_p) in mid_acc.iter_mut().enumerate() {
+                    *mid_p += eq.eq_mid[p][mid] * E::dot_ext_base(&eq.eq_lo[p], chunk);
+                }
+            }
+            for (p, (acc_p, &mid_p)) in acc.iter_mut().zip(mid_acc.iter()).enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * mid_p;
+            }
+        }
+    };
 
     if v.len() >= 4096 {
-        v.par_chunks_exact(n_lo)
+        v.par_chunks_exact(hi_stride)
             .enumerate()
             .fold(
-                || vec![E::ZERO; num_pts],
-                |mut acc, (hi, chunk)| {
-                    for p in 0..num_pts {
-                        let elo = &eq_lo[p];
-                        let mut inner = E::ZERO;
-                        for lo in 0..n_lo {
-                            inner += elo[lo].mul_base(chunk[lo]);
-                        }
-                        acc[p] += eq_hi[p][hi] * inner;
-                    }
-                    acc
+                || (vec![E::ZERO; num_pts], vec![E::ZERO; num_pts]),
+                |(mut acc, mut mid_acc), (hi, hi_chunk)| {
+                    eval_hi(&mut acc, &mut mid_acc, hi, hi_chunk);
+                    (acc, mid_acc)
                 },
             )
+            .map(|(acc, _)| acc)
             .reduce(
                 || vec![E::ZERO; num_pts],
                 |mut a, b| {
@@ -99,21 +190,16 @@ pub fn mle_multi_f<E: ExtField>(v: &[F], points: &[Vec<E>]) -> Vec<E> {
             )
     } else {
         let mut acc = vec![E::ZERO; num_pts];
-        for (hi, chunk) in v.chunks_exact(n_lo).enumerate() {
-            for p in 0..num_pts {
-                let elo = &eq_lo[p];
-                let mut inner = E::ZERO;
-                for lo in 0..n_lo {
-                    inner += elo[lo].mul_base(chunk[lo]);
-                }
-                acc[p] += eq_hi[p][hi] * inner;
-            }
+        let mut mid_acc = vec![E::ZERO; num_pts];
+        for (hi, hi_chunk) in v.chunks_exact(hi_stride).enumerate() {
+            eval_hi(&mut acc, &mut mid_acc, hi, hi_chunk);
         }
         acc
     }
 }
 
-/// Evaluate MLE of extension-field vector `v` at multiple points in a single memory pass using split-eq.
+/// Evaluate MLE of extension-field vector `v` at multiple points in a single memory pass using
+/// L2-resident 3-way split-eq and deferred 192-bit Goldilocks accumulation.
 pub fn mle_multi_k<E: ExtField>(v: &[E], points: &[Vec<E>]) -> Vec<E> {
     if points.is_empty() {
         return Vec::new();
@@ -128,29 +214,41 @@ pub fn mle_multi_k<E: ExtField>(v: &[E], points: &[Vec<E>]) -> Vec<E> {
     }
 
     let num_pts = points.len();
-    let d_lo = (d / 2).min(11);
-    let n_lo = 1usize << d_lo;
+    let pt_slices: Vec<&[E]> = points.iter().map(Vec::as_slice).collect();
+    let eq = SplitEqTables::build(&pt_slices, d);
+    let n_lo = 1usize << eq.d_lo;
+    let n_mid = 1usize << eq.d_mid;
+    let hi_stride = n_mid * n_lo;
 
-    let eq_lo: Vec<Vec<E>> = points.iter().map(|pt| eq_table_seq(&pt[..d_lo])).collect();
-    let eq_hi: Vec<Vec<E>> = points.iter().map(|pt| eq_table_seq(&pt[d_lo..])).collect();
+    let eval_hi = |acc: &mut [E], mid_acc: &mut [E], hi: usize, hi_chunk: &[E]| {
+        if eq.d_mid == 0 {
+            for (p, acc_p) in acc.iter_mut().enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * E::dot_ext_ext(hi_chunk, &eq.eq_lo[p]);
+            }
+        } else {
+            mid_acc.fill(E::ZERO);
+            for (mid, chunk) in hi_chunk.chunks_exact(n_lo).enumerate() {
+                for (p, mid_p) in mid_acc.iter_mut().enumerate() {
+                    *mid_p += eq.eq_mid[p][mid] * E::dot_ext_ext(chunk, &eq.eq_lo[p]);
+                }
+            }
+            for (p, (acc_p, &mid_p)) in acc.iter_mut().zip(mid_acc.iter()).enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * mid_p;
+            }
+        }
+    };
 
     if v.len() >= 2048 {
-        v.par_chunks_exact(n_lo)
+        v.par_chunks_exact(hi_stride)
             .enumerate()
             .fold(
-                || vec![E::ZERO; num_pts],
-                |mut acc, (hi, chunk)| {
-                    for p in 0..num_pts {
-                        let elo = &eq_lo[p];
-                        let mut inner = E::ZERO;
-                        for lo in 0..n_lo {
-                            inner += chunk[lo] * elo[lo];
-                        }
-                        acc[p] += eq_hi[p][hi] * inner;
-                    }
-                    acc
+                || (vec![E::ZERO; num_pts], vec![E::ZERO; num_pts]),
+                |(mut acc, mut mid_acc), (hi, hi_chunk)| {
+                    eval_hi(&mut acc, &mut mid_acc, hi, hi_chunk);
+                    (acc, mid_acc)
                 },
             )
+            .map(|(acc, _)| acc)
             .reduce(
                 || vec![E::ZERO; num_pts],
                 |mut a, b| {
@@ -162,15 +260,9 @@ pub fn mle_multi_k<E: ExtField>(v: &[E], points: &[Vec<E>]) -> Vec<E> {
             )
     } else {
         let mut acc = vec![E::ZERO; num_pts];
-        for (hi, chunk) in v.chunks_exact(n_lo).enumerate() {
-            for p in 0..num_pts {
-                let elo = &eq_lo[p];
-                let mut inner = E::ZERO;
-                for lo in 0..n_lo {
-                    inner += chunk[lo] * elo[lo];
-                }
-                acc[p] += eq_hi[p][hi] * inner;
-            }
+        let mut mid_acc = vec![E::ZERO; num_pts];
+        for (hi, hi_chunk) in v.chunks_exact(hi_stride).enumerate() {
+            eval_hi(&mut acc, &mut mid_acc, hi, hi_chunk);
         }
         acc
     }
@@ -182,12 +274,19 @@ pub fn mle_f<E: ExtField>(v: &[F], z: &[E]) -> E {
 
 pub fn mle_k<E: ExtField>(v: &[E], z: &[E]) -> E {
     assert_eq!(v.len(), 1usize << z.len());
+    if z.is_empty() {
+        return v[0];
+    }
     if v.len() <= 512 {
-        // Zero-allocation sequential fold on stack for small vectors (e.g. terminal vector g).
-        let mut buf = [E::ZERO; 512];
-        let mut len = v.len();
-        buf[..len].copy_from_slice(v);
-        for &t in z {
+        // Zero-allocation sequential fold on stack: fuse first dimension directly from `v`
+        // into a half-sized 256-element buffer (avoids copying `v` before folding).
+        let mut buf = [E::ZERO; 256];
+        let mut len = v.len() >> 1;
+        let t0 = z[0];
+        for i in 0..len {
+            buf[i] = E::lerp(v[2 * i], v[2 * i + 1], t0);
+        }
+        for &t in &z[1..] {
             let half = len >> 1;
             for i in 0..half {
                 buf[i] = E::lerp(buf[2 * i], buf[2 * i + 1], t);
@@ -213,35 +312,45 @@ pub fn slopes_f<E: ExtField>(m: &[F], suffix_points: &[&[E]]) -> Vec<E> {
         return vec![E::from_base(diff); num_pts];
     }
 
-    let d_lo = (d_half / 2).min(11);
-    let n_lo = 1usize << d_lo;
-    let eq_lo: Vec<Vec<E>> = suffix_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[..d_lo]))
-        .collect();
-    let eq_hi: Vec<Vec<E>> = suffix_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[d_lo..]))
-        .collect();
+    let eq = SplitEqTables::build(suffix_points, d_half);
+    let n_lo = 1usize << eq.d_lo;
+    let n_mid = 1usize << eq.d_mid;
+    let hi_pair_stride = 2 * n_mid * n_lo;
+
+    let eval_hi = |acc: &mut [E], mid_acc: &mut [E], hi: usize, hi_pair_chunk: &[F]| {
+        let mut diff_buf = [F::ZERO; SPLIT_MAX_N_LO];
+        let diff_slice = &mut diff_buf[..n_lo];
+        if eq.d_mid == 0 {
+            for lo in 0..n_lo {
+                diff_slice[lo] = hi_pair_chunk[2 * lo + 1] - hi_pair_chunk[2 * lo];
+            }
+            for (p, acc_p) in acc.iter_mut().enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * E::dot_ext_base(&eq.eq_lo[p], diff_slice);
+            }
+        } else {
+            mid_acc.fill(E::ZERO);
+            for (mid, pair_chunk) in hi_pair_chunk.chunks_exact(2 * n_lo).enumerate() {
+                for lo in 0..n_lo {
+                    diff_slice[lo] = pair_chunk[2 * lo + 1] - pair_chunk[2 * lo];
+                }
+                for (p, mid_p) in mid_acc.iter_mut().enumerate() {
+                    *mid_p += eq.eq_mid[p][mid] * E::dot_ext_base(&eq.eq_lo[p], diff_slice);
+                }
+            }
+            for (p, (acc_p, &mid_p)) in acc.iter_mut().zip(mid_acc.iter()).enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * mid_p;
+            }
+        }
+    };
 
     if half_len >= 2048 {
-        m.par_chunks_exact(2 * n_lo)
+        m.par_chunks_exact(hi_pair_stride)
             .enumerate()
             .fold(
-                || (vec![E::ZERO; num_pts], vec![F::ZERO; n_lo]),
-                |(mut acc, mut diff_buf), (hi, pair_chunk)| {
-                    for lo in 0..n_lo {
-                        diff_buf[lo] = pair_chunk[2 * lo + 1] - pair_chunk[2 * lo];
-                    }
-                    for p in 0..num_pts {
-                        let elo = &eq_lo[p];
-                        let mut inner = E::ZERO;
-                        for lo in 0..n_lo {
-                            inner += elo[lo].mul_base(diff_buf[lo]);
-                        }
-                        acc[p] += eq_hi[p][hi] * inner;
-                    }
-                    (acc, diff_buf)
+                || (vec![E::ZERO; num_pts], vec![E::ZERO; num_pts]),
+                |(mut acc, mut mid_acc), (hi, hi_pair_chunk)| {
+                    eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
+                    (acc, mid_acc)
                 },
             )
             .map(|(acc, _)| acc)
@@ -256,19 +365,9 @@ pub fn slopes_f<E: ExtField>(m: &[F], suffix_points: &[&[E]]) -> Vec<E> {
             )
     } else {
         let mut acc = vec![E::ZERO; num_pts];
-        let mut diff_buf = vec![F::ZERO; n_lo];
-        for (hi, pair_chunk) in m.chunks_exact(2 * n_lo).enumerate() {
-            for lo in 0..n_lo {
-                diff_buf[lo] = pair_chunk[2 * lo + 1] - pair_chunk[2 * lo];
-            }
-            for p in 0..num_pts {
-                let elo = &eq_lo[p];
-                let mut inner = E::ZERO;
-                for lo in 0..n_lo {
-                    inner += elo[lo].mul_base(diff_buf[lo]);
-                }
-                acc[p] += eq_hi[p][hi] * inner;
-            }
+        let mut mid_acc = vec![E::ZERO; num_pts];
+        for (hi, hi_pair_chunk) in m.chunks_exact(hi_pair_stride).enumerate() {
+            eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
         }
         acc
     }
@@ -287,35 +386,45 @@ pub fn slopes_k<E: ExtField>(m: &[E], suffix_points: &[&[E]]) -> Vec<E> {
         return vec![diff; num_pts];
     }
 
-    let d_lo = (d_half / 2).min(11);
-    let n_lo = 1usize << d_lo;
-    let eq_lo: Vec<Vec<E>> = suffix_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[..d_lo]))
-        .collect();
-    let eq_hi: Vec<Vec<E>> = suffix_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[d_lo..]))
-        .collect();
+    let eq = SplitEqTables::build(suffix_points, d_half);
+    let n_lo = 1usize << eq.d_lo;
+    let n_mid = 1usize << eq.d_mid;
+    let hi_pair_stride = 2 * n_mid * n_lo;
+
+    let eval_hi = |acc: &mut [E], mid_acc: &mut [E], hi: usize, hi_pair_chunk: &[E]| {
+        let mut diff_buf = [E::ZERO; SPLIT_MAX_N_LO];
+        let diff_slice = &mut diff_buf[..n_lo];
+        if eq.d_mid == 0 {
+            for lo in 0..n_lo {
+                diff_slice[lo] = hi_pair_chunk[2 * lo + 1] - hi_pair_chunk[2 * lo];
+            }
+            for (p, acc_p) in acc.iter_mut().enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * E::dot_ext_ext(diff_slice, &eq.eq_lo[p]);
+            }
+        } else {
+            mid_acc.fill(E::ZERO);
+            for (mid, pair_chunk) in hi_pair_chunk.chunks_exact(2 * n_lo).enumerate() {
+                for lo in 0..n_lo {
+                    diff_slice[lo] = pair_chunk[2 * lo + 1] - pair_chunk[2 * lo];
+                }
+                for (p, mid_p) in mid_acc.iter_mut().enumerate() {
+                    *mid_p += eq.eq_mid[p][mid] * E::dot_ext_ext(diff_slice, &eq.eq_lo[p]);
+                }
+            }
+            for (p, (acc_p, &mid_p)) in acc.iter_mut().zip(mid_acc.iter()).enumerate() {
+                *acc_p += eq.eq_hi[p][hi] * mid_p;
+            }
+        }
+    };
 
     if half_len >= 2048 {
-        m.par_chunks_exact(2 * n_lo)
+        m.par_chunks_exact(hi_pair_stride)
             .enumerate()
             .fold(
-                || (vec![E::ZERO; num_pts], vec![E::ZERO; n_lo]),
-                |(mut acc, mut diff_buf), (hi, pair_chunk)| {
-                    for lo in 0..n_lo {
-                        diff_buf[lo] = pair_chunk[2 * lo + 1] - pair_chunk[2 * lo];
-                    }
-                    for p in 0..num_pts {
-                        let elo = &eq_lo[p];
-                        let mut inner = E::ZERO;
-                        for lo in 0..n_lo {
-                            inner += diff_buf[lo] * elo[lo];
-                        }
-                        acc[p] += eq_hi[p][hi] * inner;
-                    }
-                    (acc, diff_buf)
+                || (vec![E::ZERO; num_pts], vec![E::ZERO; num_pts]),
+                |(mut acc, mut mid_acc), (hi, hi_pair_chunk)| {
+                    eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
+                    (acc, mid_acc)
                 },
             )
             .map(|(acc, _)| acc)
@@ -330,19 +439,9 @@ pub fn slopes_k<E: ExtField>(m: &[E], suffix_points: &[&[E]]) -> Vec<E> {
             )
     } else {
         let mut acc = vec![E::ZERO; num_pts];
-        let mut diff_buf = vec![E::ZERO; n_lo];
-        for (hi, pair_chunk) in m.chunks_exact(2 * n_lo).enumerate() {
-            for lo in 0..n_lo {
-                diff_buf[lo] = pair_chunk[2 * lo + 1] - pair_chunk[2 * lo];
-            }
-            for p in 0..num_pts {
-                let elo = &eq_lo[p];
-                let mut inner = E::ZERO;
-                for lo in 0..n_lo {
-                    inner += diff_buf[lo] * elo[lo];
-                }
-                acc[p] += eq_hi[p][hi] * inner;
-            }
+        let mut mid_acc = vec![E::ZERO; num_pts];
+        for (hi, hi_pair_chunk) in m.chunks_exact(hi_pair_stride).enumerate() {
+            eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
         }
         acc
     }
@@ -360,39 +459,64 @@ pub fn fresh_evals_f<E: ExtField>(m: &[F], fresh_points: &[Vec<E>]) -> Vec<(E, E
         return vec![(E::from_base(m[0]), E::from_base(m[1])); num_pts];
     }
 
-    let d_lo = (d_half / 2).min(11);
-    let n_lo = 1usize << d_lo;
-    let eq_lo: Vec<Vec<E>> = fresh_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[..d_lo]))
-        .collect();
-    let eq_hi: Vec<Vec<E>> = fresh_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[d_lo..]))
-        .collect();
+    let pt_slices: Vec<&[E]> = fresh_points.iter().map(Vec::as_slice).collect();
+    let eq = SplitEqTables::build(&pt_slices, d_half);
+    let n_lo = 1usize << eq.d_lo;
+    let n_mid = 1usize << eq.d_mid;
+    let hi_pair_stride = 2 * n_mid * n_lo;
+
+    let eval_hi = |acc: &mut [(E, E)], mid_acc: &mut [(E, E)], hi: usize, hi_pair_chunk: &[F]| {
+        let mut ev_buf = [F::ZERO; SPLIT_MAX_N_LO];
+        let mut od_buf = [F::ZERO; SPLIT_MAX_N_LO];
+        let ev_slice = &mut ev_buf[..n_lo];
+        let od_slice = &mut od_buf[..n_lo];
+        if eq.d_mid == 0 {
+            for lo in 0..n_lo {
+                ev_slice[lo] = hi_pair_chunk[2 * lo];
+                od_slice[lo] = hi_pair_chunk[2 * lo + 1];
+            }
+            for (p, acc_p) in acc.iter_mut().enumerate() {
+                let eh = eq.eq_hi[p][hi];
+                acc_p.0 += eh * E::dot_ext_base(&eq.eq_lo[p], ev_slice);
+                acc_p.1 += eh * E::dot_ext_base(&eq.eq_lo[p], od_slice);
+            }
+        } else {
+            mid_acc.fill((E::ZERO, E::ZERO));
+            for (mid, pair_chunk) in hi_pair_chunk.chunks_exact(2 * n_lo).enumerate() {
+                for lo in 0..n_lo {
+                    ev_slice[lo] = pair_chunk[2 * lo];
+                    od_slice[lo] = pair_chunk[2 * lo + 1];
+                }
+                for (p, mid_p) in mid_acc.iter_mut().enumerate() {
+                    let em = eq.eq_mid[p][mid];
+                    mid_p.0 += em * E::dot_ext_base(&eq.eq_lo[p], ev_slice);
+                    mid_p.1 += em * E::dot_ext_base(&eq.eq_lo[p], od_slice);
+                }
+            }
+            for (p, (acc_p, &mid_p)) in acc.iter_mut().zip(mid_acc.iter()).enumerate() {
+                let eh = eq.eq_hi[p][hi];
+                acc_p.0 += eh * mid_p.0;
+                acc_p.1 += eh * mid_p.1;
+            }
+        }
+    };
 
     if half_len >= 2048 {
-        m.par_chunks_exact(2 * n_lo)
+        m.par_chunks_exact(hi_pair_stride)
             .enumerate()
             .fold(
-                || vec![(E::ZERO, E::ZERO); num_pts],
-                |mut acc, (hi, pair_chunk)| {
-                    for p in 0..num_pts {
-                        let elo = &eq_lo[p];
-                        let mut i0 = E::ZERO;
-                        let mut i1 = E::ZERO;
-                        for lo in 0..n_lo {
-                            let e = elo[lo];
-                            i0 += e.mul_base(pair_chunk[2 * lo]);
-                            i1 += e.mul_base(pair_chunk[2 * lo + 1]);
-                        }
-                        let eh = eq_hi[p][hi];
-                        acc[p].0 += eh * i0;
-                        acc[p].1 += eh * i1;
-                    }
-                    acc
+                || {
+                    (
+                        vec![(E::ZERO, E::ZERO); num_pts],
+                        vec![(E::ZERO, E::ZERO); num_pts],
+                    )
+                },
+                |(mut acc, mut mid_acc), (hi, hi_pair_chunk)| {
+                    eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
+                    (acc, mid_acc)
                 },
             )
+            .map(|(acc, _)| acc)
             .reduce(
                 || vec![(E::ZERO, E::ZERO); num_pts],
                 |mut a, b| {
@@ -405,20 +529,9 @@ pub fn fresh_evals_f<E: ExtField>(m: &[F], fresh_points: &[Vec<E>]) -> Vec<(E, E
             )
     } else {
         let mut acc = vec![(E::ZERO, E::ZERO); num_pts];
-        for (hi, pair_chunk) in m.chunks_exact(2 * n_lo).enumerate() {
-            for p in 0..num_pts {
-                let elo = &eq_lo[p];
-                let mut i0 = E::ZERO;
-                let mut i1 = E::ZERO;
-                for lo in 0..n_lo {
-                    let e = elo[lo];
-                    i0 += e.mul_base(pair_chunk[2 * lo]);
-                    i1 += e.mul_base(pair_chunk[2 * lo + 1]);
-                }
-                let eh = eq_hi[p][hi];
-                acc[p].0 += eh * i0;
-                acc[p].1 += eh * i1;
-            }
+        let mut mid_acc = vec![(E::ZERO, E::ZERO); num_pts];
+        for (hi, hi_pair_chunk) in m.chunks_exact(hi_pair_stride).enumerate() {
+            eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
         }
         acc
     }
@@ -436,39 +549,64 @@ pub fn fresh_evals_k<E: ExtField>(m: &[E], fresh_points: &[Vec<E>]) -> Vec<(E, E
         return vec![(m[0], m[1]); num_pts];
     }
 
-    let d_lo = (d_half / 2).min(11);
-    let n_lo = 1usize << d_lo;
-    let eq_lo: Vec<Vec<E>> = fresh_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[..d_lo]))
-        .collect();
-    let eq_hi: Vec<Vec<E>> = fresh_points
-        .iter()
-        .map(|pt| eq_table_seq(&pt[d_lo..]))
-        .collect();
+    let pt_slices: Vec<&[E]> = fresh_points.iter().map(Vec::as_slice).collect();
+    let eq = SplitEqTables::build(&pt_slices, d_half);
+    let n_lo = 1usize << eq.d_lo;
+    let n_mid = 1usize << eq.d_mid;
+    let hi_pair_stride = 2 * n_mid * n_lo;
+
+    let eval_hi = |acc: &mut [(E, E)], mid_acc: &mut [(E, E)], hi: usize, hi_pair_chunk: &[E]| {
+        let mut ev_buf = [E::ZERO; SPLIT_MAX_N_LO];
+        let mut od_buf = [E::ZERO; SPLIT_MAX_N_LO];
+        let ev_slice = &mut ev_buf[..n_lo];
+        let od_slice = &mut od_buf[..n_lo];
+        if eq.d_mid == 0 {
+            for lo in 0..n_lo {
+                ev_slice[lo] = hi_pair_chunk[2 * lo];
+                od_slice[lo] = hi_pair_chunk[2 * lo + 1];
+            }
+            for (p, acc_p) in acc.iter_mut().enumerate() {
+                let eh = eq.eq_hi[p][hi];
+                acc_p.0 += eh * E::dot_ext_ext(ev_slice, &eq.eq_lo[p]);
+                acc_p.1 += eh * E::dot_ext_ext(od_slice, &eq.eq_lo[p]);
+            }
+        } else {
+            mid_acc.fill((E::ZERO, E::ZERO));
+            for (mid, pair_chunk) in hi_pair_chunk.chunks_exact(2 * n_lo).enumerate() {
+                for lo in 0..n_lo {
+                    ev_slice[lo] = pair_chunk[2 * lo];
+                    od_slice[lo] = pair_chunk[2 * lo + 1];
+                }
+                for (p, mid_p) in mid_acc.iter_mut().enumerate() {
+                    let em = eq.eq_mid[p][mid];
+                    mid_p.0 += em * E::dot_ext_ext(ev_slice, &eq.eq_lo[p]);
+                    mid_p.1 += em * E::dot_ext_ext(od_slice, &eq.eq_lo[p]);
+                }
+            }
+            for (p, (acc_p, &mid_p)) in acc.iter_mut().zip(mid_acc.iter()).enumerate() {
+                let eh = eq.eq_hi[p][hi];
+                acc_p.0 += eh * mid_p.0;
+                acc_p.1 += eh * mid_p.1;
+            }
+        }
+    };
 
     if half_len >= 2048 {
-        m.par_chunks_exact(2 * n_lo)
+        m.par_chunks_exact(hi_pair_stride)
             .enumerate()
             .fold(
-                || vec![(E::ZERO, E::ZERO); num_pts],
-                |mut acc, (hi, pair_chunk)| {
-                    for p in 0..num_pts {
-                        let elo = &eq_lo[p];
-                        let mut i0 = E::ZERO;
-                        let mut i1 = E::ZERO;
-                        for lo in 0..n_lo {
-                            let e = elo[lo];
-                            i0 += pair_chunk[2 * lo] * e;
-                            i1 += pair_chunk[2 * lo + 1] * e;
-                        }
-                        let eh = eq_hi[p][hi];
-                        acc[p].0 += eh * i0;
-                        acc[p].1 += eh * i1;
-                    }
-                    acc
+                || {
+                    (
+                        vec![(E::ZERO, E::ZERO); num_pts],
+                        vec![(E::ZERO, E::ZERO); num_pts],
+                    )
+                },
+                |(mut acc, mut mid_acc), (hi, hi_pair_chunk)| {
+                    eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
+                    (acc, mid_acc)
                 },
             )
+            .map(|(acc, _)| acc)
             .reduce(
                 || vec![(E::ZERO, E::ZERO); num_pts],
                 |mut a, b| {
@@ -481,20 +619,9 @@ pub fn fresh_evals_k<E: ExtField>(m: &[E], fresh_points: &[Vec<E>]) -> Vec<(E, E
             )
     } else {
         let mut acc = vec![(E::ZERO, E::ZERO); num_pts];
-        for (hi, pair_chunk) in m.chunks_exact(2 * n_lo).enumerate() {
-            for p in 0..num_pts {
-                let elo = &eq_lo[p];
-                let mut i0 = E::ZERO;
-                let mut i1 = E::ZERO;
-                for lo in 0..n_lo {
-                    let e = elo[lo];
-                    i0 += pair_chunk[2 * lo] * e;
-                    i1 += pair_chunk[2 * lo + 1] * e;
-                }
-                let eh = eq_hi[p][hi];
-                acc[p].0 += eh * i0;
-                acc[p].1 += eh * i1;
-            }
+        let mut mid_acc = vec![(E::ZERO, E::ZERO); num_pts];
+        for (hi, hi_pair_chunk) in m.chunks_exact(hi_pair_stride).enumerate() {
+            eval_hi(&mut acc, &mut mid_acc, hi, hi_pair_chunk);
         }
         acc
     }
@@ -688,22 +815,12 @@ pub fn add_scaled_pows<E: ExtField>(w: &mut [E], terms: &[(E, F)]) {
 /// Fold a single column of width 2^b with precomputed eq(rs) weights.
 #[inline]
 pub fn dot_col_f<E: ExtField>(col: &[F], weights: &[E]) -> E {
-    debug_assert_eq!(col.len(), weights.len());
-    let mut acc = E::ZERO;
-    for i in 0..col.len() {
-        acc += weights[i].mul_base(col[i]);
-    }
-    acc
+    E::dot_ext_base(weights, col)
 }
 
 #[inline]
 pub fn dot_col_k<E: ExtField>(col: &[E], weights: &[E]) -> E {
-    debug_assert_eq!(col.len(), weights.len());
-    let mut acc = E::ZERO;
-    for i in 0..col.len() {
-        acc += col[i] * weights[i];
-    }
-    acc
+    E::dot_ext_ext(col, weights)
 }
 
 /// Deferred linear-weight term used by the sublinear verifier.
@@ -757,9 +874,18 @@ pub fn eval_deferred_direct<E: ExtField>(
     };
 
     if parallel && terms.len() >= 32 {
+        // Coarse chunks (~16 terms/chunk, capped at ~16 tasks) keep per-task work above Rayon
+        // dispatch latency and avoid over-splitting ~100-270 tiny terms across 32 threads.
+        let chunk_size = (terms.len() / 16).max(16);
         terms
-            .par_iter()
-            .map(eval_one)
+            .par_chunks(chunk_size)
+            .map(|chunk| {
+                let mut local = E::ZERO;
+                for term in chunk {
+                    local += eval_one(term);
+                }
+                local
+            })
             .reduce(|| E::ZERO, |a, b| a + b)
     } else {
         let mut acc = E::ZERO;

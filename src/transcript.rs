@@ -1,9 +1,11 @@
-use crate::field::{ExtField, F, GOLDILOCKS_P, K3};
+use crate::field::{EPSILON, ExtField, F, GOLDILOCKS_P, K3};
 use crate::hash::{Digest, HashBackend, TAG_FS_CHALLENGE, TAG_FS_LINK, TAG_FS_REQUEST};
 use crate::plan::{PlanError, balanced_group_sizes};
 use num_bigint::BigUint;
-use num_integer::Integer;
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// Modulo-reduction slack parameter zeta = 64 bits.
 pub const SLACK_BITS: usize = 64;
@@ -61,6 +63,7 @@ pub struct Transcript<H: HashBackend> {
     fs_permutations: u64,
     field_draws_compressed: u64,
     shift_index_bits: u64,
+    parallel_extract: bool,
     _marker: PhantomData<H>,
 }
 
@@ -76,8 +79,15 @@ impl<H: HashBackend> Transcript<H> {
             fs_permutations: 0,
             field_draws_compressed: 0,
             shift_index_bits: 0,
+            parallel_extract: false,
             _marker: PhantomData,
         }
+    }
+
+    /// Enable or disable parallel divide-and-conquer base-p digit extraction for large draws.
+    #[inline]
+    pub fn set_parallel(&mut self, parallel: bool) {
+        self.parallel_extract = parallel;
     }
 
     /// Resume an opening transcript directly from the commitment seed's predecessor link (round 1).
@@ -92,6 +102,7 @@ impl<H: HashBackend> Transcript<H> {
             fs_permutations: 0,
             field_draws_compressed: 0,
             shift_index_bits: 0,
+            parallel_extract: false,
             _marker: PhantomData,
         }
     }
@@ -213,12 +224,11 @@ impl<H: HashBackend> Transcript<H> {
     pub fn sample_k_vec<E: ExtField>(&mut self, step_tag: StepTag, count: usize) -> Vec<E> {
         assert!(count > 0, "sample_k_vec requires count >= 1");
         let base_count = E::DEGREE * count;
-        let mut pow_cache: Vec<(usize, BigUint)> = Vec::new();
-        let modulus = cached_p_pow(base_count, &mut pow_cache);
+        let mod_entry = cached_p_pow(base_count);
         // p is odd so p^(DEGREE * count) is never a power of 2; ceil(log2(s)) == s.bits().
-        let ceil_log2_s = modulus.bits() as usize;
+        let ceil_log2_s = mod_entry.bits;
         let total_bits = ceil_log2_s + SLACK_BITS;
-        let num_bytes = (total_bits + 7) / 8;
+        let num_bytes = total_bits.div_ceil(8);
 
         let mut raw = self.squeeze_request(step_tag, num_bytes);
         let rem_bits = total_bits % 8;
@@ -227,12 +237,11 @@ impl<H: HashBackend> Transcript<H> {
             raw[num_bytes - 1] &= mask;
         }
 
-        let big_r = BigUint::from_bytes_le(&raw);
-        let reduced = big_r % &modulus;
+        let raw_u64 = bytes_le_to_u64_limbs(&raw);
+        let reduced = rem_small_quotient_u64(&raw_u64, &mod_entry.pow_u64);
 
-        let mut base_digits = Vec::with_capacity(base_count);
-        extract_base_p(reduced, base_count, &mut pow_cache, &mut base_digits);
-        debug_assert_eq!(base_digits.len(), base_count);
+        let mut base_digits = vec![F::ZERO; base_count];
+        extract_base_p_u64(&reduced, &mut base_digits, self.parallel_extract);
 
         self.field_draws_compressed += count as u64;
         let mut out = Vec::with_capacity(count);
@@ -286,77 +295,666 @@ impl<H: HashBackend> Transcript<H> {
     ) -> Vec<usize> {
         assert!(log_n <= 32, "log_n must fit within 32 bits");
         let total_bits = log_n * count;
-        let num_bytes = (total_bits + 7) / 8;
+        let num_bytes = total_bits.div_ceil(8);
         let raw = self.squeeze_request(step_tag, num_bytes);
         self.shift_index_bits += total_bits as u64;
 
         let mut out = Vec::with_capacity(count);
+        if log_n == 0 {
+            out.resize(count, 0);
+            return out;
+        }
+        let mask = (1u64 << log_n) - 1;
         let mut bit_pos = 0usize;
         for _ in 0..count {
-            let mut val = 0usize;
-            for b in 0..log_n {
-                let byte = raw[bit_pos >> 3];
-                let bit = ((byte >> (bit_pos & 7)) & 1) as usize;
-                val |= bit << b;
-                bit_pos += 1;
-            }
-            out.push(val);
+            let byte_idx = bit_pos >> 3;
+            let bit_off = bit_pos & 7;
+            // Read up to 8 bytes starting at `byte_idx` (32 bits + 7-bit offset <= 39 bits <= 5 bytes).
+            let word = if byte_idx + 8 <= raw.len() {
+                u64::from_le_bytes(raw[byte_idx..byte_idx + 8].try_into().unwrap())
+            } else {
+                let mut tmp = [0u8; 8];
+                let avail = raw.len() - byte_idx;
+                tmp[..avail].copy_from_slice(&raw[byte_idx..]);
+                u64::from_le_bytes(tmp)
+            };
+            out.push(((word >> bit_off) & mask) as usize);
+            bit_pos += log_n;
         }
         out
     }
 }
 
-fn cached_p_pow(exp: usize, cache: &mut Vec<(usize, BigUint)>) -> BigUint {
-    if let Some((_, val)) = cache.iter().find(|&&(k, _)| k == exp) {
-        return val.clone();
+/// Leaf threshold below which division-free in-place `u64` limb extraction is faster than
+/// divide-and-conquer Barrett splitting.
+const LEAF_BASE_P_THRESHOLD: usize = 48;
+
+/// Karatsuba schoolbook cutoff in 64-bit limbs.
+const KARATSUBA_SCHOOLBOOK_THRESHOLD: usize = 32;
+
+/// Parallel Karatsuba threshold in half-length `m` (64-bit limbs).
+const KARATSUBA_PAR_THRESHOLD: usize = 64;
+
+#[inline]
+fn trim_u64(v: &mut Vec<u64>) {
+    while v.last() == Some(&0) {
+        v.pop();
     }
-    let val = if exp == 0 {
-        BigUint::from(1u32)
-    } else if exp == 1 {
-        BigUint::from(GOLDILOCKS_P)
-    } else {
-        let half = cached_p_pow(exp / 2, cache);
-        let mut sq = &half * &half;
-        if exp & 1 == 1 {
-            sq *= GOLDILOCKS_P;
-        }
-        sq
-    };
-    cache.push((exp, val.clone()));
-    val
 }
 
-/// Divide-and-conquer base-p digit extraction: extracts `count` little-endian base-p digits.
-fn extract_base_p(
-    val: BigUint,
-    count: usize,
-    pow_cache: &mut Vec<(usize, BigUint)>,
-    out: &mut Vec<F>,
-) {
+#[inline]
+fn trim_slice(mut s: &[u64]) -> &[u64] {
+    while let Some((&0, rest)) = s.split_last() {
+        s = rest;
+    }
+    s
+}
+
+#[inline]
+fn bits_u64(s: &[u64]) -> usize {
+    let s = trim_slice(s);
+    match s.last() {
+        None => 0,
+        Some(&top) => (s.len() - 1) * 64 + (64 - top.leading_zeros() as usize),
+    }
+}
+
+#[inline]
+fn cmp_u64(a: &[u64], b: &[u64]) -> Ordering {
+    let a = trim_slice(a);
+    let b = trim_slice(b);
+    match a.len().cmp(&b.len()) {
+        Ordering::Equal => {
+            for (&x, &y) in a.iter().rev().zip(b.iter().rev()) {
+                match x.cmp(&y) {
+                    Ordering::Equal => {}
+                    ord => return ord,
+                }
+            }
+            Ordering::Equal
+        }
+        ord => ord,
+    }
+}
+
+fn bytes_le_to_u64_limbs(bytes: &[u8]) -> Vec<u64> {
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(8));
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        out.push(u64::from_le_bytes(c.try_into().unwrap()));
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tmp = [0u8; 8];
+        tmp[..rem.len()].copy_from_slice(rem);
+        out.push(u64::from_le_bytes(tmp));
+    }
+    trim_u64(&mut out);
+    out
+}
+
+fn u64_limbs_to_biguint(limbs: &[u64]) -> BigUint {
+    let mut u32s = Vec::with_capacity(limbs.len() * 2);
+    for &w in limbs {
+        u32s.push(w as u32);
+        u32s.push((w >> 32) as u32);
+    }
+    BigUint::new(u32s)
+}
+
+fn add_u64(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut out = Vec::with_capacity(long.len() + 1);
+    let mut carry = 0u128;
+    for i in 0..short.len() {
+        let s = (long[i] as u128) + (short[i] as u128) + carry;
+        out.push(s as u64);
+        carry = s >> 64;
+    }
+    for &x in &long[short.len()..] {
+        let s = (x as u128) + carry;
+        out.push(s as u64);
+        carry = s >> 64;
+    }
+    if carry != 0 {
+        out.push(carry as u64);
+    }
+    out
+}
+
+#[inline]
+fn add_one_u64(v: &mut Vec<u64>) {
+    for w in v.iter_mut() {
+        let (nw, overflow) = w.overflowing_add(1);
+        *w = nw;
+        if !overflow {
+            return;
+        }
+    }
+    v.push(1);
+}
+
+#[inline]
+fn add_assign_shifted(dst: &mut [u64], src: &[u64], shift: usize) {
+    let mut carry = 0u128;
+    for (d, &s) in dst[shift..].iter_mut().zip(src.iter()) {
+        let sum = (*d as u128) + (s as u128) + carry;
+        *d = sum as u64;
+        carry = sum >> 64;
+    }
+    let mut idx = shift + src.len();
+    while carry != 0 {
+        let sum = (dst[idx] as u128) + carry;
+        dst[idx] = sum as u64;
+        carry = sum >> 64;
+        idx += 1;
+    }
+}
+
+#[inline]
+fn sub_assign_in_place(a: &mut [u64], b: &[u64]) {
+    let b = trim_slice(b);
+    let mut borrow = 0u128;
+    for i in 0..b.len() {
+        let av = a[i] as u128;
+        let sub = (b[i] as u128) + borrow;
+        if av >= sub {
+            a[i] = (av - sub) as u64;
+            borrow = 0;
+        } else {
+            a[i] = ((1u128 << 64) + av - sub) as u64;
+            borrow = 1;
+        }
+    }
+    let mut idx = b.len();
+    while borrow != 0 {
+        let av = a[idx] as u128;
+        if av >= borrow {
+            a[idx] = (av - borrow) as u64;
+            borrow = 0;
+        } else {
+            a[idx] = ((1u128 << 64) + av - borrow) as u64;
+            borrow = 1;
+        }
+        idx += 1;
+    }
+}
+
+fn mul_u64_scalar(a: &[u64], b: u64) -> Vec<u64> {
+    if a.is_empty() || b == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(a.len() + 1);
+    let mut carry = 0u128;
+    let b128 = b as u128;
+    for &x in a {
+        let prod = (x as u128) * b128 + carry;
+        out.push(prod as u64);
+        carry = prod >> 64;
+    }
+    if carry != 0 {
+        out.push(carry as u64);
+    }
+    out
+}
+
+fn mul_u64_schoolbook(a: &[u64], b: &[u64], out: &mut [u64]) {
+    let na = a.len();
+    let nb = b.len();
+    out[..na + nb].fill(0);
+    if na == 0 || nb == 0 {
+        return;
+    }
+    let mut i = 0usize;
+    while i + 1 < na {
+        let a0 = a[i] as u128;
+        let a1 = a[i + 1] as u128;
+        if a0 == 0 && a1 == 0 {
+            i += 2;
+            continue;
+        }
+        let mut b_prev = b[0] as u128;
+        let p0 = (out[i] as u128) + a0 * b_prev;
+        out[i] = p0 as u64;
+        let mut c0 = p0 >> 64;
+        let mut c1 = 0u128;
+        for j in 1..nb {
+            let bj = b[j] as u128;
+            let q0 = (out[i + j] as u128) + a0 * bj + c0;
+            c0 = q0 >> 64;
+            let q1 = (q0 as u64 as u128) + a1 * b_prev + c1;
+            out[i + j] = q1 as u64;
+            c1 = q1 >> 64;
+            b_prev = bj;
+        }
+        let tail = c0 + a1 * b_prev + c1;
+        out[i + nb] = tail as u64;
+        out[i + nb + 1] = (tail >> 64) as u64;
+        i += 2;
+    }
+    if i < na {
+        let ai = a[i];
+        if ai != 0 {
+            let mut carry = 0u128;
+            let ai128 = ai as u128;
+            let dst = &mut out[i..i + nb];
+            for (d, &bj) in dst.iter_mut().zip(b.iter()) {
+                let acc = (*d as u128) + ai128 * (bj as u128) + carry;
+                *d = acc as u64;
+                carry = acc >> 64;
+            }
+            out[i + nb] = carry as u64;
+        }
+    }
+}
+
+/// Scratch words required for allocation-free sequential Karatsuba on operands of length `<= n`.
+#[inline]
+fn karatsuba_scratch_len(n: usize) -> usize {
+    if n <= KARATSUBA_SCHOOLBOOK_THRESHOLD {
+        0
+    } else {
+        // Each level needs `sa` (m+1) + `sb` (m+1) + `z1` (2m+2) = 4m + 4 <= 2n + 8 words;
+        // geometric sum <= 4n + 32 * log2(n) <= 6n + 64.
+        6 * n + 64
+    }
+}
+
+/// Write `a + b` into `dst` (must have len >= max(a.len(), b.len()) + 1), returning written length.
+#[inline]
+fn add_u64_into(a: &[u64], b: &[u64], dst: &mut [u64]) -> usize {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut carry = 0u128;
+    for i in 0..short.len() {
+        let s = (long[i] as u128) + (short[i] as u128) + carry;
+        dst[i] = s as u64;
+        carry = s >> 64;
+    }
+    for i in short.len()..long.len() {
+        let s = (long[i] as u128) + carry;
+        dst[i] = s as u64;
+        carry = s >> 64;
+    }
+    if carry != 0 {
+        dst[long.len()] = carry as u64;
+        long.len() + 1
+    } else {
+        long.len()
+    }
+}
+
+/// Allocation-free sequential 64-bit Karatsuba writing exact `a * b` into `out[..a.len() + b.len()]`.
+fn mul_u64_karatsuba_seq(a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut [u64]) {
+    let total = a.len() + b.len();
+    let mut a = trim_slice(a);
+    let mut b = trim_slice(b);
+    if a.is_empty() || b.is_empty() {
+        out[..total].fill(0);
+        return;
+    }
+    if a.len() < b.len() {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let eff = a.len() + b.len();
+    if b.len() <= KARATSUBA_SCHOOLBOOK_THRESHOLD {
+        mul_u64_schoolbook(a, b, &mut out[..eff]);
+        out[eff..total].fill(0);
+        return;
+    }
+    if a.len() > 2 * b.len() {
+        out[..total].fill(0);
+        let chunk = b.len();
+        let (prod_buf, rest) = scratch.split_at_mut(chunk + b.len());
+        for (idx, a_part) in a.chunks(chunk).enumerate() {
+            let plen = a_part.len() + b.len();
+            mul_u64_karatsuba_seq(a_part, b, &mut prod_buf[..plen], rest);
+            add_assign_shifted(&mut out[..eff], trim_slice(&prod_buf[..plen]), idx * chunk);
+        }
+        return;
+    }
+
+    let m = a.len().div_ceil(2);
+    let (a0, a1) = a.split_at(m);
+    let (b0, b1) = if b.len() > m {
+        b.split_at(m)
+    } else {
+        (b, &[][..])
+    };
+    if b1.is_empty() {
+        out[..total].fill(0);
+        mul_u64_karatsuba_seq(a0, b0, &mut out[..a0.len() + b0.len()], scratch);
+        let z1_len = a1.len() + b0.len();
+        let (z1_buf, rest) = scratch.split_at_mut(z1_len);
+        mul_u64_karatsuba_seq(a1, b0, z1_buf, rest);
+        add_assign_shifted(&mut out[..eff], trim_slice(z1_buf), m);
+        return;
+    }
+
+    // Write z0 = a0*b0 directly into out[..2*m] and z2 = a1*b1 directly into out[2*m..eff]!
+    out[eff..total].fill(0);
+    {
+        let (out_lo, out_hi) = out[..eff].split_at_mut(2 * m);
+        mul_u64_karatsuba_seq(a0, b0, out_lo, scratch);
+        mul_u64_karatsuba_seq(a1, b1, out_hi, scratch);
+    }
+
+    let s_cap = m + 1;
+    let (sa_buf, rest) = scratch.split_at_mut(s_cap);
+    let (sb_buf, rest) = rest.split_at_mut(s_cap);
+    let sa_len = add_u64_into(a0, a1, sa_buf);
+    let sb_len = add_u64_into(b0, b1, sb_buf);
+    let z1_len = sa_len + sb_len;
+    let (z1_buf, sub_scratch) = rest.split_at_mut(z1_len);
+    mul_u64_karatsuba_seq(&sa_buf[..sa_len], &sb_buf[..sb_len], z1_buf, sub_scratch);
+
+    sub_assign_in_place(z1_buf, &out[..2 * m]);
+    sub_assign_in_place(z1_buf, &out[2 * m..eff]);
+    add_assign_shifted(&mut out[..eff], trim_slice(z1_buf), m);
+}
+
+/// 64-bit-limb Karatsuba multiplication (`u64 * u64 -> u128`), optionally parallelizing the 3
+/// top-level sub-products with `rayon::join` and using zero-allocation scratch below the cutoff.
+fn mul_u64_karatsuba(a: &[u64], b: &[u64], parallel: bool) -> Vec<u64> {
+    let mut a = trim_slice(a);
+    let mut b = trim_slice(b);
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    if a.len() < b.len() {
+        std::mem::swap(&mut a, &mut b);
+    }
+    if b.len() == 1 {
+        return mul_u64_scalar(a, b[0]);
+    }
+    if !parallel || a.len() < 2 * KARATSUBA_PAR_THRESHOLD || b.len() <= KARATSUBA_PAR_THRESHOLD {
+        let mut out = vec![0u64; a.len() + b.len()];
+        let mut scratch = vec![0u64; karatsuba_scratch_len(a.len())];
+        mul_u64_karatsuba_seq(a, b, &mut out, &mut scratch);
+        trim_u64(&mut out);
+        return out;
+    }
+    if a.len() > 2 * b.len() {
+        let chunk = b.len();
+        let mut out = vec![0u64; a.len() + b.len()];
+        for (idx, a_part) in a.chunks(chunk).enumerate() {
+            let prod = mul_u64_karatsuba(a_part, b, parallel);
+            add_assign_shifted(&mut out, &prod, idx * chunk);
+        }
+        trim_u64(&mut out);
+        return out;
+    }
+
+    let m = a.len().div_ceil(2);
+    let (a0, a1) = a.split_at(m);
+    let (b0, b1) = if b.len() > m {
+        b.split_at(m)
+    } else {
+        (b, &[][..])
+    };
+    if b1.is_empty() {
+        let (z0, z1) = rayon::join(
+            || mul_u64_karatsuba(a0, b0, true),
+            || mul_u64_karatsuba(a1, b0, true),
+        );
+        let mut out = vec![0u64; a.len() + b.len()];
+        out[..z0.len()].copy_from_slice(&z0);
+        add_assign_shifted(&mut out, &z1, m);
+        trim_u64(&mut out);
+        return out;
+    }
+
+    let sa = add_u64(a0, a1);
+    let sb = add_u64(b0, b1);
+    let ((z0, z2), mut z1) = rayon::join(
+        || {
+            rayon::join(
+                || mul_u64_karatsuba(a0, b0, true),
+                || mul_u64_karatsuba(a1, b1, true),
+            )
+        },
+        || mul_u64_karatsuba(&sa, &sb, true),
+    );
+
+    sub_assign_in_place(&mut z1, &z0);
+    sub_assign_in_place(&mut z1, &z2);
+    trim_u64(&mut z1);
+
+    let mut out = vec![0u64; a.len() + b.len()];
+    out[..z0.len()].copy_from_slice(&z0);
+    add_assign_shifted(&mut out, &z1, m);
+    add_assign_shifted(&mut out, &z2, 2 * m);
+    trim_u64(&mut out);
+    out
+}
+
+/// Subtract `q * pow` from `dst` (length `pow.len() + 1`), assuming `dst >= q * pow`.
+#[inline]
+fn sub_mul_scalar_in_place(dst: &mut [u64], pow: &[u64], q: u64) {
+    debug_assert_eq!(dst.len(), pow.len() + 1);
+    let q128 = q as u128;
+    let mut prod_carry = 0u128;
+    let mut borrow = 0u128;
+    for i in 0..pow.len() {
+        let p = (pow[i] as u128) * q128 + prod_carry;
+        prod_carry = p >> 64;
+        let sub = (p as u64 as u128) + borrow;
+        let dv = dst[i] as u128;
+        if dv >= sub {
+            dst[i] = (dv - sub) as u64;
+            borrow = 0;
+        } else {
+            dst[i] = ((1u128 << 64) + dv - sub) as u64;
+            borrow = 1;
+        }
+    }
+    let sub_top = prod_carry + borrow;
+    debug_assert!((dst[pow.len()] as u128) >= sub_top);
+    dst[pow.len()] = ((dst[pow.len()] as u128) - sub_top) as u64;
+}
+
+/// Exact `O(L)` reduction `val % pow` for `val` at most 2 words wider than `pow` (with MSB set).
+/// Falls back to `BigUint` if the top bit of `pow` is ever unset.
+fn rem_small_quotient_u64(val: &[u64], pow: &[u64]) -> Vec<u64> {
+    let val = trim_slice(val);
+    let pow = trim_slice(pow);
+    if cmp_u64(val, pow) == Ordering::Less {
+        return val.to_vec();
+    }
+    let l = pow.len();
+    let d_top = pow[l - 1];
+    if d_top < (1u64 << 63) || val.len() > l + 2 {
+        let r = u64_limbs_to_biguint(val) % u64_limbs_to_biguint(pow);
+        return r.to_u64_digits();
+    }
+    let d_top128 = d_top as u128;
+    let max_shift = val.len() - l;
+    let mut rem = vec![0u64; l + max_shift + 1];
+    rem[..val.len()].copy_from_slice(val);
+
+    for shift in (0..=max_shift).rev() {
+        let hi = rem[shift + l] as u128;
+        let lo = rem[shift + l - 1] as u128;
+        let q_est = if hi >= d_top128 {
+            u64::MAX
+        } else {
+            (((hi << 64) | lo) / d_top128).min(u64::MAX as u128) as u64
+        };
+        // Since d_top >= 2^63, q_exact <= q_est <= q_exact + 2, so `q_est.saturating_sub(2) <= q_exact`
+        // guarantees zero underflow and at most 2 cleanup subtractions.
+        let q_safe = q_est.saturating_sub(2);
+        if q_safe != 0 {
+            sub_mul_scalar_in_place(&mut rem[shift..shift + l + 1], pow, q_safe);
+        }
+        while rem[shift + l] > 0 || cmp_u64(&rem[shift..shift + l], pow) != Ordering::Less {
+            sub_assign_in_place(&mut rem[shift..shift + l + 1], pow);
+        }
+    }
+    trim_u64(&mut rem);
+    rem
+}
+
+struct PowBarrett {
+    pow_u64: Vec<u64>,
+    bits: usize,
+    /// Lazy word-aligned Barrett reciprocal `floor(2^(64 * (2*L + 1)) / pow)`, valid for all
+    /// dividends `< 2^(64 * (2*L + 1))` (guaranteed for `val < p * pow^2`).
+    barrett_mu_u64: OnceLock<Vec<u64>>,
+}
+
+impl PowBarrett {
+    fn new(pow_u64: Vec<u64>) -> Self {
+        let bits = bits_u64(&pow_u64);
+        Self {
+            pow_u64,
+            bits,
+            barrett_mu_u64: OnceLock::new(),
+        }
+    }
+
+    /// Exact Euclidean `(quotient, remainder)` for `val / self.pow_u64` using word-aligned 64-bit
+    /// Karatsuba Barrett reduction (zero bit-shifts, optionally parallel across Karatsuba branches).
+    fn div_rem_u64(&self, val: &[u64], parallel: bool) -> (Vec<u64>, Vec<u64>) {
+        let val = trim_slice(val);
+        if cmp_u64(val, &self.pow_u64) == Ordering::Less {
+            return (Vec::new(), val.to_vec());
+        }
+        let l = self.pow_u64.len();
+        debug_assert!(l >= 2);
+        let k0 = l - 1;
+        let k1 = l + 2;
+        let shift_bits = (2 * l + 1) * 64;
+        debug_assert!(val.len() <= 2 * l + 1);
+
+        let mu = self.barrett_mu_u64.get_or_init(|| {
+            let pow_big = u64_limbs_to_biguint(&self.pow_u64);
+            ((BigUint::from(1u32) << shift_bits) / pow_big).to_u64_digits()
+        });
+
+        let q1 = if val.len() > k0 { &val[k0..] } else { &[][..] };
+        let prod_q = mul_u64_karatsuba(q1, mu, parallel);
+        let mut q_hat = if prod_q.len() > k1 {
+            prod_q[k1..].to_vec()
+        } else {
+            Vec::new()
+        };
+        trim_u64(&mut q_hat);
+
+        let q_times_pow = mul_u64_karatsuba(&q_hat, &self.pow_u64, parallel);
+        let mut r = val.to_vec();
+        sub_assign_in_place(&mut r, &q_times_pow);
+        trim_u64(&mut r);
+
+        while cmp_u64(&r, &self.pow_u64) != Ordering::Less {
+            sub_assign_in_place(&mut r, &self.pow_u64);
+            trim_u64(&mut r);
+            add_one_u64(&mut q_hat);
+        }
+        (q_hat, r)
+    }
+}
+
+fn pow_cache_map() -> &'static RwLock<HashMap<usize, Arc<PowBarrett>>> {
+    static CACHE: OnceLock<RwLock<HashMap<usize, Arc<PowBarrett>>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn cached_p_pow(exp: usize) -> Arc<PowBarrett> {
+    let cache = pow_cache_map();
+    if let Some(entry) = cache.read().unwrap().get(&exp) {
+        return Arc::clone(entry);
+    }
+    let pow_u64 = if exp == 0 {
+        vec![1u64]
+    } else if exp == 1 {
+        vec![GOLDILOCKS_P]
+    } else {
+        let half = cached_p_pow(exp / 2);
+        let sq = mul_u64_karatsuba(&half.pow_u64, &half.pow_u64, false);
+        if exp & 1 == 1 {
+            mul_u64_scalar(&sq, GOLDILOCKS_P)
+        } else {
+            sq
+        }
+    };
+    let entry = Arc::new(PowBarrett::new(pow_u64));
+    let mut guard = cache.write().unwrap();
+    Arc::clone(guard.entry(exp).or_insert(entry))
+}
+
+/// Divide little-endian `u64` limb slice `limbs` in-place by Goldilocks prime `p = 2^64 - EPSILON`
+/// with zero hardware `div` instructions, returning the canonical remainder in `F`.
+#[inline]
+fn div_rem_u64_limbs_by_p(limbs: &mut [u64]) -> F {
+    let mut rem = 0u64;
+    let p_u128 = GOLDILOCKS_P as u128;
+    let eps_u128 = EPSILON as u128;
+    for limb in limbs.iter_mut().rev() {
+        // cur = rem * 2^64 + limb = rem * p + (limb + rem * EPSILON).
+        let mut q = rem;
+        let r_big = (*limb as u128) + (rem as u128) * eps_u128;
+        let q2 = (r_big >> 64) as u64;
+        let r_lo = r_big as u64;
+        q += q2;
+        let mut r2 = (r_lo as u128) + (q2 as u128) * eps_u128;
+        // Proven bound: r2 < 2 * p always, so at most one subtraction suffices.
+        if r2 >= p_u128 {
+            r2 -= p_u128;
+            q += 1;
+        }
+        *limb = q;
+        rem = r2 as u64;
+    }
+    F::new_canonical(rem).expect("remainder < GOLDILOCKS_P")
+}
+
+/// Extract `out.len()` little-endian base-p digits from `val` via division-free in-place `u64`
+/// Goldilocks limb division (zero per-digit heap allocations).
+fn extract_base_p_limbs(val: &[u64], out: &mut [F]) {
+    let mut limbs = trim_slice(val).to_vec();
+    for slot in out.iter_mut() {
+        while limbs.last() == Some(&0) {
+            limbs.pop();
+        }
+        if limbs.is_empty() {
+            *slot = F::ZERO;
+        } else {
+            *slot = div_rem_u64_limbs_by_p(&mut limbs);
+        }
+    }
+    debug_assert!(limbs.iter().all(|&x| x == 0));
+}
+
+/// Divide-and-conquer base-p digit extraction on native `u64` limbs using cached word-aligned
+/// Karatsuba Barrett reciprocals and optional Rayon parallelism (both across Karatsuba branches
+/// and across recursion halves).
+fn extract_base_p_u64(val: &[u64], out: &mut [F], parallel: bool) {
+    let count = out.len();
     if count == 0 {
         return;
     }
     if count == 1 {
-        let limb = val.to_u64_digits().first().copied().unwrap_or(0);
-        out.push(F::new_canonical(limb).expect("base-p digit must be < p"));
+        let limb = val.first().copied().unwrap_or(0);
+        debug_assert!(val.len() <= 1);
+        out[0] = F::new_canonical(limb).expect("base-p digit must be < p");
         return;
     }
-    if count <= 8 {
-        let p_big = BigUint::from(GOLDILOCKS_P);
-        let mut cur = val;
-        for _ in 0..count {
-            let (q, r) = cur.div_rem(&p_big);
-            let limb = r.to_u64_digits().first().copied().unwrap_or(0);
-            out.push(F::new_canonical(limb).expect("base-p digit must be < p"));
-            cur = q;
-        }
+    if count <= LEAF_BASE_P_THRESHOLD {
+        extract_base_p_limbs(val, out);
         return;
     }
     let mid = count / 2;
-    let split = cached_p_pow(mid, pow_cache);
-    let (hi, lo) = val.div_rem(&split);
-    extract_base_p(lo, mid, pow_cache, out);
-    extract_base_p(hi, count - mid, pow_cache, out);
+    let split = cached_p_pow(mid);
+    let (hi, lo) = split.div_rem_u64(val, parallel);
+    let (out_lo, out_hi) = out.split_at_mut(mid);
+    if parallel && count >= 128 {
+        rayon::join(
+            || extract_base_p_u64(&lo, out_lo, true),
+            || extract_base_p_u64(&hi, out_hi, true),
+        );
+    } else {
+        extract_base_p_u64(&lo, out_lo, false);
+        extract_base_p_u64(&hi, out_hi, false);
+    }
 }
 
 #[cfg(test)]
@@ -373,7 +971,7 @@ mod tests {
 
         let modulus = BigUint::from(GOLDILOCKS_P).pow((E::DEGREE * count) as u32);
         let total_bits = modulus.bits() as usize + SLACK_BITS;
-        let num_bytes = (total_bits + 7) / 8;
+        let num_bytes = total_bits.div_ceil(8);
         let mut raw = t2.squeeze_request(StepTag::CommitSeed, num_bytes);
         let rem_bits = total_bits % 8;
         if rem_bits != 0 {
@@ -402,6 +1000,51 @@ mod tests {
         check_sample_k_vec_exact::<Blake3Backend, K2>(17);
         check_sample_k_vec_exact::<Sha3Backend, K3>(17);
         check_sample_k_vec_exact::<Blake3Backend, K3>(17);
+        // Exercise Barrett divide-and-conquer & parallel extraction across even/odd large counts.
+        check_sample_k_vec_exact::<Blake3Backend, K2>(127);
+        check_sample_k_vec_exact::<Blake3Backend, K3>(193);
+        check_sample_k_vec_exact::<Blake3Backend, K3>(576);
+
+        // Verify parallel mode matches sequential mode bit-for-bit on large draws.
+        let mut ts = Transcript::<Blake3Backend>::new([0x42u8; 32]);
+        let mut tp = Transcript::<Blake3Backend>::new([0x42u8; 32]);
+        tp.set_parallel(true);
+        let seq_k3: Vec<K3> = ts.sample_k_vec(StepTag::CommitSeed, 576);
+        let par_k3: Vec<K3> = tp.sample_k_vec(StepTag::CommitSeed, 576);
+        assert_eq!(seq_k3, par_k3);
+
+        // Stress division-free Goldilocks limb division on worst-case near-p limbs.
+        let mut limbs = [u64::MAX, GOLDILOCKS_P - 1, u64::MAX, GOLDILOCKS_P - 1];
+        let orig = BigUint::from_slice(&[
+            limbs[0] as u32,
+            (limbs[0] >> 32) as u32,
+            limbs[1] as u32,
+            (limbs[1] >> 32) as u32,
+            limbs[2] as u32,
+            (limbs[2] >> 32) as u32,
+            limbs[3] as u32,
+            (limbs[3] >> 32) as u32,
+        ]);
+        let p_big = BigUint::from(GOLDILOCKS_P);
+        let exp_q = &orig / &p_big;
+        let exp_r = (&orig % &p_big)
+            .to_u64_digits()
+            .first()
+            .copied()
+            .unwrap_or(0);
+        let got_r = div_rem_u64_limbs_by_p(&mut limbs);
+        assert_eq!(got_r.as_u64(), exp_r);
+        let got_q = BigUint::from_slice(&[
+            limbs[0] as u32,
+            (limbs[0] >> 32) as u32,
+            limbs[1] as u32,
+            (limbs[1] >> 32) as u32,
+            limbs[2] as u32,
+            (limbs[2] >> 32) as u32,
+            limbs[3] as u32,
+            (limbs[3] >> 32) as u32,
+        ]);
+        assert_eq!(got_q, exp_q);
     }
 
     #[test]
