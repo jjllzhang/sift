@@ -1,10 +1,10 @@
 use crate::field::{ExtField, F, FieldError, K, verify_field_parameters};
 use crate::hash::{Digest, HashBackend, compute_params_hash, params_id_from_hash};
 use crate::merkle::{
-    MerkleTree, MerkleVerifyWork, compute_sibling_positions, verify_multiproof_f,
-    verify_multiproof_k,
+    MerkleBlockProof, MerkleLeafColumns, MerkleTree, compute_sibling_positions,
+    count_sibling_positions, verify_multiproofs_batch,
 };
-use crate::ntt::{encode_table_f, encode_table_k, horner_k_at_base};
+use crate::ntt::{encode_and_build_merkle_k, encode_table_f, eval_columns_k, horner_k_at_base};
 use crate::plan::{Plan, PlanError};
 use crate::poly::{
     DeferredKind, DeferredTerm, add_scaled_eqs, add_scaled_pows, dot_col_f, dot_col_k, eq_table,
@@ -12,7 +12,6 @@ use crate::poly::{
     mle_multi_k, slopes_f, slopes_k, sumcheck_quad_f, sumcheck_quad_k,
 };
 use crate::transcript::{MsgTag, StepTag, Transcript, TranscriptState};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -305,7 +304,14 @@ enum CurMessage<'a, E: ExtField> {
 
 enum OwnedTable<H: HashBackend, E: ExtField> {
     Borrowed0,
-    OwnedExt { table: Vec<E>, tree: MerkleTree<H> },
+    OwnedExt {
+        /// Folded message `M^{(iota)}` of length `2^{d_iota}` (kept instead of the 48-96 GiB table;
+        /// queried columns and height-0 siblings are recomputed on demand via `eval_columns_k`).
+        message: Vec<E>,
+        b: usize,
+        r: usize,
+        tree: MerkleTree<H>,
+    },
 }
 
 /// Commit(plan, M) over the default quadratic extension K = K2.
@@ -352,6 +358,7 @@ pub fn commit_ext<H: HashBackend, E: ExtField>(
     // 3. CommitSeed FS sampling + initial h_0 MLE evaluations.
     let t_eval = Instant::now();
     let mut transcript = Transcript::<H>::new(params_hash);
+    transcript.set_parallel(true);
     transcript.absorb_root(&root0);
     let init_points: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,
@@ -447,6 +454,7 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
 
     let mut cur_msg: CurMessage<'_, E> = CurMessage::Base(&st.message);
     let mut cur_table: OwnedTable<H, E> = OwnedTable::Borrowed0;
+    let mut spare_tree_nodes: Option<Vec<Digest>> = None;
 
     let num_blocks = plan.steps.len();
     let mut blocks_out = Vec::with_capacity(num_blocks);
@@ -563,19 +571,17 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
             // Rate-switch sub-IOR (IOR_shift): fix U^{(blk_idx+1)} and h_{blk_idx+1} BEFORE shift queries.
             let next_step = &plan.steps[blk_idx + 1];
 
-            let t_ntt = Instant::now();
-            let next_table = encode_table_k(cur_m_slice, next_step.b, next_step.r);
-            reencoding_ntt_ms += t_ntt.elapsed().as_secs_f64() * 1000.0;
-
-            let t_mk = Instant::now();
-            let next_tree = MerkleTree::<H>::build_k(
+            let (next_tree, blk_ntt_ms, blk_mk_ms) = encode_and_build_merkle_k::<H, E>(
                 (blk_idx + 1) as u8,
                 st.params_id,
-                &next_table,
-                next_step.width(),
+                cur_m_slice,
+                next_step.b,
+                next_step.r,
+                spare_tree_nodes.take(),
             );
+            reencoding_ntt_ms += blk_ntt_ms;
+            reencoding_merkle_ms += blk_mk_ms;
             let next_root = next_tree.root();
-            reencoding_merkle_ms += t_mk.elapsed().as_secs_f64() * 1000.0;
 
             let t_ev = Instant::now();
             transcript.absorb_root(&next_root);
@@ -607,11 +613,22 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
             openings_out.push(opening);
             multiproof_ms += t_mp.elapsed().as_secs_f64() * 1000.0;
 
-            // Drop old table and tree before updating weights & entering next block to minimize peak RSS.
-            cur_table = OwnedTable::OwnedExt {
-                table: next_table,
-                tree: next_tree,
-            };
+            // Replace old block state and recycle its MerkleTree backing buffer for the next
+            // rate-switch block (if another non-terminal rate-switch follows).
+            let prev_table = std::mem::replace(
+                &mut cur_table,
+                OwnedTable::OwnedExt {
+                    message: cur_m_slice.to_vec(),
+                    b: next_step.b,
+                    r: next_step.r,
+                    tree: next_tree,
+                },
+            );
+            if let OwnedTable::OwnedExt { tree, .. } = prev_table
+                && blk_idx + 2 < num_blocks
+            {
+                spare_tree_nodes = Some(tree.into_nodes());
+            }
 
             // Batch [old_pins, shift_queries (1..=t)].
             let t_batch = Instant::now();
@@ -708,6 +725,43 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
     unreachable!("plan.steps is non-empty")
 }
 
+fn extract_ext_opening_ondemand<H: HashBackend, E: ExtField>(
+    message: &[E],
+    b: usize,
+    r: usize,
+    tree: &MerkleTree<H>,
+    unique: &[usize],
+) -> (Vec<Vec<E>>, Vec<Digest>) {
+    let positions = compute_sibling_positions(tree.log_n, unique);
+    let mut needed = Vec::with_capacity(unique.len() * 2);
+    needed.extend_from_slice(unique);
+    for &(h, addr) in &positions {
+        if h == 0 {
+            needed.push(addr);
+        }
+    }
+    needed.sort_unstable();
+    needed.dedup();
+
+    let eval_cols = eval_columns_k(message, b, r, &needed);
+    let siblings = tree.open_siblings_k_from_positions(&positions, |addr| {
+        let pos = needed
+            .binary_search(&addr)
+            .expect("height-0 sibling was evaluated");
+        eval_cols[pos].as_slice()
+    });
+    let columns: Vec<Vec<E>> = unique
+        .iter()
+        .map(|&idx| {
+            let pos = needed
+                .binary_search(&idx)
+                .expect("queried column was evaluated");
+            eval_cols[pos].clone()
+        })
+        .collect();
+    (columns, siblings)
+}
+
 fn extract_opening_only<H: HashBackend, E: ExtField>(
     cur_table: &OwnedTable<H, E>,
     table0: &[F],
@@ -728,12 +782,13 @@ fn extract_opening_only<H: HashBackend, E: ExtField>(
             let siblings = tree0.open_siblings_f(table0, width, &unique);
             BlockOpening::Base { columns, siblings }
         }
-        OwnedTable::OwnedExt { table, tree } => {
-            let columns: Vec<Vec<E>> = unique
-                .iter()
-                .map(|&idx| table[idx * width..(idx + 1) * width].to_vec())
-                .collect();
-            let siblings = tree.open_siblings_k(table, width, &unique);
+        OwnedTable::OwnedExt {
+            message,
+            b,
+            r,
+            tree,
+        } => {
+            let (columns, siblings) = extract_ext_opening_ondemand(message, *b, *r, tree, &unique);
             BlockOpening::Ext { columns, siblings }
         }
     }
@@ -772,12 +827,13 @@ fn extract_opening_and_fold<H: HashBackend, E: ExtField>(
                 .collect();
             (BlockOpening::Base { columns, siblings }, folded_vals)
         }
-        OwnedTable::OwnedExt { table, tree } => {
-            let columns: Vec<Vec<E>> = unique
-                .iter()
-                .map(|&idx| table[idx * width..(idx + 1) * width].to_vec())
-                .collect();
-            let siblings = tree.open_siblings_k(table, width, &unique);
+        OwnedTable::OwnedExt {
+            message,
+            b,
+            r,
+            tree,
+        } => {
+            let (columns, siblings) = extract_ext_opening_ondemand(message, *b, *r, tree, &unique);
             let unique_folded: Vec<E> = columns
                 .iter()
                 .map(|col| dot_col_k(col, &rs_weights))
@@ -822,6 +878,13 @@ impl<'a> ByteReader<'a> {
         let mut d = [0u8; 32];
         d.copy_from_slice(s);
         Ok(d)
+    }
+
+    fn read_digest_slice(&mut self, count: usize) -> Result<&'a [Digest], PcsError> {
+        let raw = self.read_slice(count * 32)?;
+        let (chunks, rem) = raw.as_chunks::<32>();
+        debug_assert!(rem.is_empty());
+        Ok(chunks)
     }
 
     fn read_f(&mut self) -> Result<F, PcsError> {
@@ -912,6 +975,7 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
 
     let step0 = &plan.steps[0];
     let mut transcript = Transcript::<H>::new(params_hash);
+    transcript.set_parallel(parallel);
     transcript.absorb_root(&cm.root);
     let init_points0: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,
@@ -1048,40 +1112,51 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
     }
 
     // Parse deferred Merkle multiproofs using exact derived leaf and sibling counts.
-    let mut parsed_openings: Vec<BlockOpening<E>> = Vec::with_capacity(num_blocks);
+    // Columns are stored flat (1 allocation per block instead of 1 per leaf), and siblings
+    // borrow zero-copy `&[Digest]` slices directly from `proof_bytes`.
+    enum ParsedOpening<'a, E: ExtField> {
+        Base {
+            columns: Vec<F>,
+            width: usize,
+            siblings: &'a [Digest],
+        },
+        Ext {
+            columns: Vec<E>,
+            width: usize,
+            siblings: &'a [Digest],
+        },
+    }
+
+    let mut parsed_openings: Vec<ParsedOpening<'_, E>> = Vec::with_capacity(num_blocks);
     let mut unique_leaves_per_block = Vec::with_capacity(num_blocks);
     let mut siblings_per_block = Vec::with_capacity(num_blocks);
     for (blk_idx, (step, rblk)) in plan.steps.iter().zip(recorded_blocks.iter()).enumerate() {
         let unique_count = rblk.unique_leaves.len();
-        let sib_count = compute_sibling_positions(step.log_n(), &rblk.unique_leaves).len();
+        let sib_count = count_sibling_positions(step.log_n(), &rblk.unique_leaves);
         unique_leaves_per_block.push(unique_count);
         siblings_per_block.push(sib_count);
 
         let width = step.width();
+        let elem_count = unique_count * width;
         if blk_idx == 0 {
-            let mut columns = Vec::with_capacity(unique_count);
-            for _ in 0..unique_count {
-                let mut col = Vec::with_capacity(width);
-                for _ in 0..width {
-                    col.push(reader.read_f()?);
-                }
-                columns.push(col);
+            let mut columns = Vec::with_capacity(elem_count);
+            for _ in 0..elem_count {
+                columns.push(reader.read_f()?);
             }
-            let mut siblings = Vec::with_capacity(sib_count);
-            for _ in 0..sib_count {
-                siblings.push(reader.read_digest()?);
-            }
-            parsed_openings.push(BlockOpening::Base { columns, siblings });
+            let siblings = reader.read_digest_slice(sib_count)?;
+            parsed_openings.push(ParsedOpening::Base {
+                columns,
+                width,
+                siblings,
+            });
         } else {
-            let mut columns = Vec::with_capacity(unique_count);
-            for _ in 0..unique_count {
-                columns.push(reader.read_k_vec(width)?);
-            }
-            let mut siblings = Vec::with_capacity(sib_count);
-            for _ in 0..sib_count {
-                siblings.push(reader.read_digest()?);
-            }
-            parsed_openings.push(BlockOpening::Ext { columns, siblings });
+            let columns = reader.read_k_vec(elem_count)?;
+            let siblings = reader.read_digest_slice(sib_count)?;
+            parsed_openings.push(ParsedOpening::Ext {
+                columns,
+                width,
+                siblings,
+            });
         }
     }
 
@@ -1093,57 +1168,48 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
     }
     let parse_and_transcript_ms = t_parse.elapsed().as_secs_f64() * 1000.0;
 
-    // Phase 2: Merkle multiproof verification (1T sequential or parallel).
+    // Phase 2: Merkle multiproof verification (1T sequential or single-barrier subtree parallel).
     let t_merkle = Instant::now();
-    let verify_one_block = |blk_idx: usize| -> Result<MerkleVerifyWork, PcsError> {
-        let step = &plan.steps[blk_idx];
-        let rblk = &recorded_blocks[blk_idx];
-        match &parsed_openings[blk_idx] {
-            BlockOpening::Base { columns, siblings } => verify_multiproof_f::<H>(
-                blk_idx as u8,
-                step.log_n(),
-                params_id,
-                &rblk.root,
-                &rblk.unique_leaves,
+    let merkle_blocks: Vec<MerkleBlockProof<'_, E>> = (0..num_blocks)
+        .map(|blk_idx| {
+            let step = &plan.steps[blk_idx];
+            let rblk = &recorded_blocks[blk_idx];
+            let (columns, siblings) = match &parsed_openings[blk_idx] {
+                ParsedOpening::Base {
+                    columns,
+                    width,
+                    siblings,
+                } => (
+                    MerkleLeafColumns::FlatBase {
+                        data: columns.as_slice(),
+                        width: *width,
+                    },
+                    *siblings,
+                ),
+                ParsedOpening::Ext {
+                    columns,
+                    width,
+                    siblings,
+                } => (
+                    MerkleLeafColumns::FlatExt {
+                        data: columns.as_slice(),
+                        width: *width,
+                    },
+                    *siblings,
+                ),
+            };
+            MerkleBlockProof {
+                tree_index: blk_idx as u8,
+                log_n: step.log_n(),
+                expected_root: &rblk.root,
+                sorted_unique_leaves: &rblk.unique_leaves,
                 columns,
                 siblings,
-                parallel,
-            )
-            .map_err(|reason| PcsError::MerkleVerificationFailed {
-                block: blk_idx,
-                reason,
-            }),
-            BlockOpening::Ext { columns, siblings } => verify_multiproof_k::<H, E>(
-                blk_idx as u8,
-                step.log_n(),
-                params_id,
-                &rblk.root,
-                &rblk.unique_leaves,
-                columns,
-                siblings,
-                parallel,
-            )
-            .map_err(|reason| PcsError::MerkleVerificationFailed {
-                block: blk_idx,
-                reason,
-            }),
-        }
-    };
-
-    let mut merkle_work = MerkleVerifyWork::default();
-    if parallel && num_blocks > 1 {
-        let results: Vec<Result<MerkleVerifyWork, PcsError>> = (0..num_blocks)
-            .into_par_iter()
-            .map(verify_one_block)
-            .collect();
-        for res in results {
-            merkle_work.add_assign(res?);
-        }
-    } else {
-        for blk_idx in 0..num_blocks {
-            merkle_work.add_assign(verify_one_block(blk_idx)?);
-        }
-    }
+            }
+        })
+        .collect();
+    let merkle_work = verify_multiproofs_batch::<H, E>(params_id, &merkle_blocks, parallel)
+        .map_err(|(block, reason)| PcsError::MerkleVerificationFailed { block, reason })?;
     let merkle_verify_ms = t_merkle.elapsed().as_secs_f64() * 1000.0;
 
     // Phase 3: Domain operations — fold verified columns, replay w_run & pins,
@@ -1154,12 +1220,12 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
         let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
         let rs_weights = eq_table(&rs);
         let unique_folded: Vec<E> = match &parsed_openings[blk_idx] {
-            BlockOpening::Base { columns, .. } => columns
-                .iter()
+            ParsedOpening::Base { columns, width, .. } => columns
+                .chunks_exact(*width)
                 .map(|col| dot_col_f(col, &rs_weights))
                 .collect(),
-            BlockOpening::Ext { columns, .. } => columns
-                .iter()
+            ParsedOpening::Ext { columns, width, .. } => columns
+                .chunks_exact(*width)
                 .map(|col| dot_col_k(col, &rs_weights))
                 .collect(),
         };
@@ -1255,24 +1321,40 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
         } else {
             // Direct terminal check against explicit g in E^{2^{z_f}}:
             // 1. All retained OOD evaluations g~(a_i) == v_i
-            let mut eq_idx = 0usize;
-            for (a, v) in &pins {
-                if mle_k(&terminal_g, a) != *v {
-                    return Err(PcsError::DirectEquationFailed { index: eq_idx });
-                }
-                eq_idx += 1;
-            }
             // 2. All t_{M-1} final shift equations Horner(g, x_j) == u(x_j)
-            for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
-                let x = omega_n.pow(idx as u64);
-                let u_val = block_folded_queries[blk_idx][q_pos];
-                if horner_k_at_base(&terminal_g, x) != u_val {
-                    return Err(PcsError::DirectEquationFailed { index: eq_idx });
-                }
-                eq_idx += 1;
-            }
             // 3. Deferred running constraint <g, W_M> == w_run
-            let expected = eval_deferred_direct(&terms, &all_challenges, &terminal_g, parallel);
+            let check_direct_equations = || -> Result<(), PcsError> {
+                let mut eq_idx = 0usize;
+                for (a, v) in &pins {
+                    if mle_k(&terminal_g, a) != *v {
+                        return Err(PcsError::DirectEquationFailed { index: eq_idx });
+                    }
+                    eq_idx += 1;
+                }
+                for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
+                    let x = omega_n.pow(idx as u64);
+                    let u_val = block_folded_queries[blk_idx][q_pos];
+                    if horner_k_at_base(&terminal_g, x) != u_val {
+                        return Err(PcsError::DirectEquationFailed { index: eq_idx });
+                    }
+                    eq_idx += 1;
+                }
+                Ok(())
+            };
+
+            let (direct_res, expected) = if parallel && terms.len() >= 32 {
+                // Overlap direct terminal MLE/Horner checks with deferred-term evaluation in one
+                // Rayon fork-join region while preserving DirectEquationFailed error priority.
+                rayon::join(check_direct_equations, || {
+                    eval_deferred_direct(&terms, &all_challenges, &terminal_g, true)
+                })
+            } else {
+                (
+                    check_direct_equations(),
+                    eval_deferred_direct(&terms, &all_challenges, &terminal_g, false),
+                )
+            };
+            direct_res?;
             if expected != w_run {
                 return Err(PcsError::FinalCheckFailed(format!(
                     "direct deferred check failed ({:?} != {:?})",

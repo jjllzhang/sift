@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use std::sync::OnceLock;
 
 /// Goldilocks prime p = 2^64 - 2^32 + 1.
 pub const GOLDILOCKS_P: u64 = 0xFFFF_FFFF_0000_0001;
@@ -134,6 +135,14 @@ impl F {
             res -= GOLDILOCKS_P;
         }
         Self(res)
+    }
+
+    /// Reduce a 192-bit sum `lo + hi * 2^128` modulo Goldilocks `p = 2^64 - 2^32 + 1`.
+    /// Uses the exact identity `2^128 = 2^32 * 2^96 ≡ -2^32 (mod p)`, valid for all `hi < 2^32`.
+    #[inline(always)]
+    pub const fn reduce_u128_carry(lo: u128, hi: u64) -> Self {
+        debug_assert!(hi < (1u64 << 32));
+        Self::reduce128(lo).sub_const(Self(hi << 32))
     }
 
     #[inline(always)]
@@ -312,6 +321,11 @@ pub trait ExtField:
     fn write_le(self, dst: &mut [u8]);
     fn extend_le(self, dst: &mut Vec<u8>);
     fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError>;
+
+    /// Compute `sum_i a[i].mul_base(b[i])` using deferred 192-bit Goldilocks accumulation.
+    fn dot_ext_base(a: &[Self], b: &[F]) -> Self;
+    /// Compute `sum_i a[i] * b[i]` using deferred 192-bit Goldilocks accumulation.
+    fn dot_ext_ext(a: &[Self], b: &[Self]) -> Self;
 }
 
 /// Quadratic extension field K2 = F_p[u] / (u^2 - 7) ~= F_{p^2}, canonical LE encoding of 16 bytes.
@@ -597,6 +611,65 @@ impl ExtField for K2 {
     #[inline(always)]
     fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError> {
         Self::from_le_slice(slice)
+    }
+
+    #[inline]
+    fn dot_ext_base(a: &[Self], b: &[F]) -> Self {
+        debug_assert_eq!(a.len(), b.len());
+        let mut total = Self::ZERO;
+        // Chunk by <= 2^20 so each `hi` carry stays well below 2^32.
+        for (ac, bc) in a.chunks(1 << 20).zip(b.chunks(1 << 20)) {
+            let (mut lo0, mut hi0) = (0u128, 0u64);
+            let (mut lo1, mut hi1) = (0u128, 0u64);
+            for (av, &bv) in ac.iter().zip(bc.iter()) {
+                let b64 = bv.as_u64() as u128;
+                let (n0, c0) = lo0.overflowing_add((av.0[0].as_u64() as u128) * b64);
+                lo0 = n0;
+                hi0 += c0 as u64;
+                let (n1, c1) = lo1.overflowing_add((av.0[1].as_u64() as u128) * b64);
+                lo1 = n1;
+                hi1 += c1 as u64;
+            }
+            total += Self([
+                F::reduce_u128_carry(lo0, hi0),
+                F::reduce_u128_carry(lo1, hi1),
+            ]);
+        }
+        total
+    }
+
+    #[inline]
+    fn dot_ext_ext(a: &[Self], b: &[Self]) -> Self {
+        debug_assert_eq!(a.len(), b.len());
+        let mut total = Self::ZERO;
+        // Chunk by <= 2^20 so each `hi` carry (<= 2 * 2^20) stays well below 2^32.
+        for (ac, bc) in a.chunks(1 << 20).zip(b.chunks(1 << 20)) {
+            let (mut lo00, mut hi00) = (0u128, 0u64);
+            let (mut lo11, mut hi11) = (0u128, 0u64);
+            let (mut lo01, mut hi01) = (0u128, 0u64);
+            for (av, bv) in ac.iter().zip(bc.iter()) {
+                let a0 = av.0[0].as_u64() as u128;
+                let a1 = av.0[1].as_u64() as u128;
+                let b0 = bv.0[0].as_u64() as u128;
+                let b1 = bv.0[1].as_u64() as u128;
+
+                let (n00, c00) = lo00.overflowing_add(a0 * b0);
+                lo00 = n00;
+                hi00 += c00 as u64;
+                let (n11, c11) = lo11.overflowing_add(a1 * b1);
+                lo11 = n11;
+                hi11 += c11 as u64;
+                let (n01a, c01a) = lo01.overflowing_add(a0 * b1);
+                let (n01b, c01b) = n01a.overflowing_add(a1 * b0);
+                lo01 = n01b;
+                hi01 += (c01a as u64) + (c01b as u64);
+            }
+            let r00 = F::reduce_u128_carry(lo00, hi00);
+            let r11 = F::reduce_u128_carry(lo11, hi11);
+            let r01 = F::reduce_u128_carry(lo01, hi01);
+            total += Self([r00 + r11.mul_by_non_residue(), r01]);
+        }
+        total
     }
 }
 
@@ -934,6 +1007,92 @@ impl ExtField for K3 {
     fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError> {
         Self::from_le_slice(slice)
     }
+
+    #[inline]
+    fn dot_ext_base(a: &[Self], b: &[F]) -> Self {
+        debug_assert_eq!(a.len(), b.len());
+        let mut total = Self::ZERO;
+        for (ac, bc) in a.chunks(1 << 20).zip(b.chunks(1 << 20)) {
+            let (mut lo0, mut hi0) = (0u128, 0u64);
+            let (mut lo1, mut hi1) = (0u128, 0u64);
+            let (mut lo2, mut hi2) = (0u128, 0u64);
+            for (av, &bv) in ac.iter().zip(bc.iter()) {
+                let b64 = bv.as_u64() as u128;
+                let (n0, c0) = lo0.overflowing_add((av.0[0].as_u64() as u128) * b64);
+                lo0 = n0;
+                hi0 += c0 as u64;
+                let (n1, c1) = lo1.overflowing_add((av.0[1].as_u64() as u128) * b64);
+                lo1 = n1;
+                hi1 += c1 as u64;
+                let (n2, c2) = lo2.overflowing_add((av.0[2].as_u64() as u128) * b64);
+                lo2 = n2;
+                hi2 += c2 as u64;
+            }
+            total += Self([
+                F::reduce_u128_carry(lo0, hi0),
+                F::reduce_u128_carry(lo1, hi1),
+                F::reduce_u128_carry(lo2, hi2),
+            ]);
+        }
+        total
+    }
+
+    #[inline]
+    fn dot_ext_ext(a: &[Self], b: &[Self]) -> Self {
+        debug_assert_eq!(a.len(), b.len());
+        let mut total = Self::ZERO;
+        // Chunk by <= 2^20 so max carry (<= 3 * 2^20) stays well below 2^32.
+        for (ac, bc) in a.chunks(1 << 20).zip(b.chunks(1 << 20)) {
+            let (mut lo0, mut hi0) = (0u128, 0u64);
+            let (mut lo1, mut hi1) = (0u128, 0u64);
+            let (mut lo2, mut hi2) = (0u128, 0u64);
+            let (mut lo3, mut hi3) = (0u128, 0u64);
+            let (mut lo4, mut hi4) = (0u128, 0u64);
+            for (av, bv) in ac.iter().zip(bc.iter()) {
+                let a0 = av.0[0].as_u64() as u128;
+                let a1 = av.0[1].as_u64() as u128;
+                let a2 = av.0[2].as_u64() as u128;
+                let b0 = bv.0[0].as_u64() as u128;
+                let b1 = bv.0[1].as_u64() as u128;
+                let b2 = bv.0[2].as_u64() as u128;
+
+                let (n, c) = lo0.overflowing_add(a0 * b0);
+                lo0 = n;
+                hi0 += c as u64;
+
+                let (n, c1) = lo1.overflowing_add(a0 * b1);
+                let (n, c2) = n.overflowing_add(a1 * b0);
+                lo1 = n;
+                hi1 += (c1 as u64) + (c2 as u64);
+
+                let (n, c1) = lo2.overflowing_add(a0 * b2);
+                let (n, c2) = n.overflowing_add(a1 * b1);
+                let (n, c3) = n.overflowing_add(a2 * b0);
+                lo2 = n;
+                hi2 += (c1 as u64) + (c2 as u64) + (c3 as u64);
+
+                let (n, c1) = lo3.overflowing_add(a1 * b2);
+                let (n, c2) = n.overflowing_add(a2 * b1);
+                lo3 = n;
+                hi3 += (c1 as u64) + (c2 as u64);
+
+                let (n, c) = lo4.overflowing_add(a2 * b2);
+                lo4 = n;
+                hi4 += c as u64;
+            }
+            let r0 = F::reduce_u128_carry(lo0, hi0);
+            let r1 = F::reduce_u128_carry(lo1, hi1);
+            let r2 = F::reduce_u128_carry(lo2, hi2);
+            let r3 = F::reduce_u128_carry(lo3, hi3);
+            let r4 = F::reduce_u128_carry(lo4, hi4);
+            total += Self([
+                r0 + r3.mul_by_non_residue(),
+                r1 + r4.mul_by_non_residue(),
+                r2,
+            ]);
+        }
+        total
+    }
 }
 
 /// Deterministic Miller-Rabin primality check for 64-bit integers using a complete deterministic base set.
@@ -992,6 +1151,13 @@ fn is_prime_u64(n: u64) -> bool {
 /// and that both u^2 - 7 and u^3 - 7 are irreducible over F_p (7 is a primitive root, hence both
 /// a quadratic and cubic non-residue), matching repro/data/check.py.
 pub fn verify_field_parameters() -> Result<(), FieldError> {
+    static VERIFIED: OnceLock<Result<(), FieldError>> = OnceLock::new();
+    VERIFIED
+        .get_or_init(verify_field_parameters_uncached)
+        .clone()
+}
+
+fn verify_field_parameters_uncached() -> Result<(), FieldError> {
     let expected_p: u128 = (1u128 << 64) - (1u128 << 32) + 1;
     if GOLDILOCKS_P as u128 != expected_p {
         return Err(FieldError::InvalidFieldParameters(
@@ -1249,5 +1415,78 @@ mod tests {
             assert!(K3::from_le_slice(&bad).is_err());
         }
         assert!(K3::from_le_slice(&[0u8; 16]).is_err());
+    }
+
+    #[test]
+    fn deferred_192bit_dot_products_match_schoolbook() {
+        // Stress carry generation with near-p elements as well as pseudo-random inputs.
+        let n = 513usize;
+        let bf: Vec<F> = (0..n)
+            .map(|i| {
+                if i % 3 == 0 {
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 5))
+                } else {
+                    F::from_u64((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x55aa)
+                }
+            })
+            .collect();
+        let ak2: Vec<K2> = (0..n)
+            .map(|i| {
+                K2::new(
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 7)),
+                    F::from_u64((i as u64).wrapping_mul(17) + 3),
+                )
+            })
+            .collect();
+        let bk2: Vec<K2> = (0..n)
+            .map(|i| {
+                K2::new(
+                    F::from_u64((i as u64).wrapping_mul(31) + 9),
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 11)),
+                )
+            })
+            .collect();
+        let ak3: Vec<K3> = (0..n)
+            .map(|i| {
+                K3::new(
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 7)),
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 13)),
+                    F::from_u64((i as u64).wrapping_mul(29) + 5),
+                )
+            })
+            .collect();
+        let bk3: Vec<K3> = (0..n)
+            .map(|i| {
+                K3::new(
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 17)),
+                    F::from_u64((i as u64).wrapping_mul(41) + 11),
+                    F(GOLDILOCKS_P - 1 - (i as u64 % 3)),
+                )
+            })
+            .collect();
+
+        let ref_k2_f = ak2
+            .iter()
+            .zip(bf.iter())
+            .fold(K2::ZERO, |acc, (&a, &b)| acc + a.mul_base(b));
+        assert_eq!(K2::dot_ext_base(&ak2, &bf), ref_k2_f);
+
+        let ref_k2_k2 = ak2
+            .iter()
+            .zip(bk2.iter())
+            .fold(K2::ZERO, |acc, (&a, &b)| acc + a * b);
+        assert_eq!(K2::dot_ext_ext(&ak2, &bk2), ref_k2_k2);
+
+        let ref_k3_f = ak3
+            .iter()
+            .zip(bf.iter())
+            .fold(K3::ZERO, |acc, (&a, &b)| acc + a.mul_base(b));
+        assert_eq!(K3::dot_ext_base(&ak3, &bf), ref_k3_f);
+
+        let ref_k3_k3 = ak3
+            .iter()
+            .zip(bk3.iter())
+            .fold(K3::ZERO, |acc, (&a, &b)| acc + a * b);
+        assert_eq!(K3::dot_ext_ext(&ak3, &bk3), ref_k3_k3);
     }
 }
