@@ -1,18 +1,25 @@
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
-use sift_code::field::{F, GOLDILOCKS_P, K, verify_field_parameters};
-use sift_code::hash::{Blake3Backend, HashBackend, Sha3Backend};
-use sift_code::naive::check_matches_naive;
-use sift_code::pcs::{Commitment, PcsError, commit, open, verify_bytes};
+use sift_code::field::{F, GOLDILOCKS_P, K, K2, K3, verify_field_parameters};
+use sift_code::hash::{Blake3Backend, HashBackend, Sha3Backend, compute_params_hash};
+use sift_code::naive::{check_matches_naive, check_matches_naive_ext};
+use sift_code::pcs::{
+    Commitment, PcsError, commit, commit_ext, open, open_ext, verify_bytes, verify_bytes_ext,
+};
 use sift_code::plan::{
-    BlockKind, CORE_CONFIGS, OPTIONAL_CONFIGS, Plan, PlanStep, find_config_spec, load_all_plans,
-    select_plan,
+    BlockKind, CAP128_TABLE_BYTES_LIMIT, CORE_CONFIGS, OPTIONAL_CONFIGS, Plan, PlanStep,
+    cap128_config_name, find_config_spec, load_all_plans, select_cap128_plan,
+    select_cap128_plans_max_r, select_plan,
 };
 use sift_code::poly::mle_f;
 use std::path::PathBuf;
 
 fn plans_json_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("repro/data/plans.json")
+}
+
+fn cap128_json_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("repro/data/cap128.json")
 }
 
 fn rand_f(rng: &mut ChaCha20Rng) -> F {
@@ -26,6 +33,10 @@ fn rand_f(rng: &mut ChaCha20Rng) -> F {
 
 fn rand_k(rng: &mut ChaCha20Rng) -> K {
     K::new(rand_f(rng), rand_f(rng))
+}
+
+fn rand_k3(rng: &mut ChaCha20Rng) -> K3 {
+    K3::new(rand_f(rng), rand_f(rng), rand_f(rng))
 }
 
 fn synthetic_plan(modes: [BlockKind; 3]) -> Plan {
@@ -67,6 +78,11 @@ fn synthetic_plan(modes: [BlockKind; 3]) -> Plan {
         shrink: 1,
         z: 2,
         tail: 0,
+        ext: 2,
+        target: 106,
+        g: 106,
+        policy: None,
+        expected_bytes: None,
         cost: [0.0, 0.0, 0.0],
         steps,
         field_draws: [0, 0],
@@ -482,5 +498,278 @@ fn standard_parameter_m24_r2_s1_local_completeness() {
     bad_g.terminal_g[0] += K::ONE;
     assert!(
         verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_g.to_bytes(), false).is_err()
+    );
+}
+
+fn synthetic_cap128_plan(ext: usize, target: u32, g: u32, modes: [BlockKind; 3]) -> Plan {
+    // Lightweight d=8 synthetic plan exercising free rate jumps (r = 1 -> 4 -> 6) and
+    // policy="cap128" under K2 or K3 without large memory allocations.
+    let rates = [1usize, 4, 6];
+    let mut steps = Vec::new();
+    for (i, kind) in modes.into_iter().enumerate() {
+        let d = 8 - 2 * i;
+        let b = 2;
+        let r = rates[i];
+        let n = 1u64 << (d + r - b);
+        let k = 1u64 << (d - b);
+        let a = ((n + k) / 2).max(k);
+        let (h, c) = match kind {
+            BlockKind::D => (3, if ext == 2 { 4 } else { 3 }),
+            BlockKind::S => (3, 0),
+        };
+        steps.push(PlanStep {
+            d,
+            r,
+            b,
+            agreement: a,
+            t: 7,
+            kind,
+            h,
+            c,
+            l_bits: 12,
+            mca_exceptions: 0,
+            order: 0,
+            groups: 2,
+        });
+    }
+    let plan = Plan {
+        mode: "RBRKS".to_string(),
+        d: 8,
+        r: rates[0],
+        allow_large_lists: true,
+        weights: [0, 0],
+        shrink: 0,
+        z: 2,
+        tail: 0,
+        ext,
+        target,
+        g,
+        policy: Some("cap128".to_string()),
+        expected_bytes: None,
+        cost: [0.0, 0.0, 0.0],
+        steps,
+        field_draws: [0, 0],
+        security: 100.0,
+    };
+    plan.validate()
+        .expect("synthetic cap128 plan must validate");
+    plan
+}
+
+fn run_k3_matches_naive_for_backend<H: HashBackend>() {
+    let mode_combos: [[BlockKind; 3]; 4] = [
+        [BlockKind::D, BlockKind::S, BlockKind::S],
+        [BlockKind::D, BlockKind::D, BlockKind::S],
+        [BlockKind::S, BlockKind::D, BlockKind::D],
+        [BlockKind::D, BlockKind::S, BlockKind::D],
+    ];
+    let mut rng = ChaCha20Rng::seed_from_u64(0x33_2026);
+    for modes in mode_combos {
+        let plan = synthetic_cap128_plan(3, 101, 106, modes);
+        let msg: Vec<F> = (0..(1usize << plan.d)).map(|_| rand_f(&mut rng)).collect();
+        let z: Vec<K3> = (0..plan.d).map(|_| rand_k3(&mut rng)).collect();
+        let y = mle_f(&msg, &z);
+
+        let (cm, st, cm_metrics) =
+            commit_ext::<H, K3>(&plan, msg.clone()).expect("K3 commit must pass");
+        let cm_bytes = cm.to_bytes();
+        assert_eq!(cm_bytes.len(), Commitment::<K3>::expected_bytes_ext(&plan));
+
+        let (proof, proof_bytes, open_metrics) =
+            open_ext::<H, K3>(&cm, &st, &z, y).expect("K3 open must pass");
+        assert_eq!(proof.terminal_g.len(), 1usize << plan.z);
+
+        // 1. Independent naive O(N^2) dense algebra + Lagrange recovery check over K3.
+        check_matches_naive_ext::<H, K3>(&plan, &msg, &z, y, &cm, &proof);
+
+        // 2. Verify serialized proof bytes (24-byte K3 elements) in 1T and parallel modes.
+        let v1 = verify_bytes_ext::<H, K3>(&plan, &cm_bytes, &z, y, &proof_bytes, false)
+            .expect("K3 1T verify must pass");
+        let v2 = verify_bytes_ext::<H, K3>(&plan, &cm_bytes, &z, y, &proof_bytes, true)
+            .expect("K3 parallel verify must pass");
+
+        assert_eq!(v1.final_link_hex, open_metrics.final_link_hex);
+        assert_eq!(v1.final_round_index, open_metrics.final_round_index);
+        assert_eq!(v1.final_link_hex, v2.final_link_hex);
+        assert_eq!(
+            v1.fs_requests,
+            cm_metrics.commit_fs_requests + open_metrics.open_fs_requests
+        );
+        assert_eq!(
+            v1.total_compressed_draws,
+            open_metrics.total_compressed_draws
+        );
+        assert_eq!(v1.total_shift_bits, open_metrics.total_shift_bits);
+        assert_eq!(v1.merkle_total_nodes, v2.merkle_total_nodes);
+        assert_eq!(v1.merkle_total_perms, v2.merkle_total_perms);
+
+        // 3. Exact serialized proof byte count matches direct-terminal K3 layout (24B elements).
+        let mut expected_proof_bytes = 0usize;
+        for (i, step) in plan.steps.iter().enumerate() {
+            if i > 0 {
+                expected_proof_bytes += 32 + K3::BYTES * step.h;
+            }
+            let per_fold_elems = 2 + step.h + 2 * step.c;
+            expected_proof_bytes += step.b * per_fold_elems * K3::BYTES;
+            let leaf_elem_bytes = if i == 0 { F::BYTES } else { K3::BYTES };
+            expected_proof_bytes += v1.unique_leaves_per_block[i] * step.width() * leaf_elem_bytes;
+            expected_proof_bytes += v1.siblings_per_block[i] * 32;
+        }
+        expected_proof_bytes += (1usize << plan.z) * K3::BYTES;
+        assert_eq!(proof_bytes.len(), expected_proof_bytes);
+
+        let analytic = plan.analytic_summary().expect("K3 analytic summary");
+        assert_eq!(v1.total_compressed_draws, analytic.computed_field_draws[1]);
+        assert_eq!(cm_bytes.len(), analytic.expected_commit_bytes);
+    }
+}
+
+#[test]
+fn k3_matches_naive_blake3_and_sha3() {
+    verify_field_parameters().expect("Goldilocks prime, K2, and K3 must verify");
+    run_k3_matches_naive_for_backend::<Blake3Backend>();
+    run_k3_matches_naive_for_backend::<Sha3Backend>();
+
+    // Also verify lightweight cap128 K2 end-to-end with non-default (target=102, g=104).
+    let plan_k2 = synthetic_cap128_plan(2, 102, 104, [BlockKind::D, BlockKind::S, BlockKind::S]);
+    let mut rng = ChaCha20Rng::seed_from_u64(0x22_2026);
+    let msg: Vec<F> = (0..(1usize << plan_k2.d))
+        .map(|_| rand_f(&mut rng))
+        .collect();
+    let z: Vec<K2> = (0..plan_k2.d).map(|_| rand_k(&mut rng)).collect();
+    let y = mle_f(&msg, &z);
+    let (cm, st, _) = commit_ext::<Blake3Backend, K2>(&plan_k2, msg.clone()).unwrap();
+    let (proof, proof_bytes, open_m) = open_ext::<Blake3Backend, K2>(&cm, &st, &z, y).unwrap();
+    check_matches_naive_ext::<Blake3Backend, K2>(&plan_k2, &msg, &z, y, &cm, &proof);
+    let v1 =
+        verify_bytes_ext::<Blake3Backend, K2>(&plan_k2, &cm.to_bytes(), &z, y, &proof_bytes, false)
+            .unwrap();
+    assert_eq!(v1.final_link_hex, open_m.final_link_hex);
+
+    // Extension degree mismatch between plan and field must be rejected cleanly.
+    let plan_k3 = synthetic_cap128_plan(3, 101, 106, [BlockKind::D, BlockKind::S, BlockKind::S]);
+    assert!(commit_ext::<Blake3Backend, K2>(&plan_k3, msg.clone()).is_err());
+    assert!(commit_ext::<Blake3Backend, K3>(&plan_k2, msg).is_err());
+}
+
+#[test]
+fn cap128_json_all_20_plans_validate_and_match_analytic_bytes() {
+    let plans = load_all_plans(cap128_json_path()).expect("load repro/data/cap128.json");
+    assert_eq!(plans.len(), 20, "cap128.json must contain exactly 20 plans");
+    assert_eq!(
+        plans.iter().filter(|p| p.ext == 2).count(),
+        7,
+        "expected 7 quadratic plans in cap128.json"
+    );
+    assert_eq!(
+        plans.iter().filter(|p| p.ext == 3).count(),
+        13,
+        "expected 13 cubic plans in cap128.json"
+    );
+
+    let mut seen_names = Vec::with_capacity(plans.len());
+    for (idx, p) in plans.iter().enumerate() {
+        assert_eq!(p.mode, "RBRKS");
+        assert_eq!(p.policy.as_deref(), Some("cap128"));
+        assert_eq!(p.tail, 0);
+        assert!(p.security >= 100.0, "plan {idx}: security < 100 bits");
+        p.validate()
+            .unwrap_or_else(|e| panic!("cap128 plan {idx} failed validate: {e}"));
+
+        // Verify canonical_bytes uses V3 domain separation and binds ext, target, g, policy.
+        let cbytes = p.canonical_bytes();
+        assert!(cbytes.starts_with(b"SIFT_RS_PCS_PLAN_DIRECT_V3"));
+
+        let summary = p
+            .analytic_summary()
+            .unwrap_or_else(|e| panic!("cap128 plan {idx} failed analytic_summary: {e}"));
+        let expected_bytes = p
+            .expected_bytes
+            .expect("cap128.json plan must carry expected_bytes");
+        let diff = (summary.expected_total_bytes - expected_bytes).abs();
+        assert!(
+            diff < 1e-4,
+            "cap128 plan {idx} ({}): analytic bytes {} != json expected_bytes {} (diff={diff})",
+            cap128_config_name(p),
+            summary.expected_total_bytes,
+            expected_bytes
+        );
+
+        let expected_commit = if p.ext == 2 {
+            Commitment::<K2>::expected_bytes_ext(p)
+        } else {
+            Commitment::<K3>::expected_bytes_ext(p)
+        };
+        assert_eq!(summary.expected_commit_bytes, expected_commit);
+
+        for (s_idx, step) in p.steps.iter().enumerate() {
+            assert_eq!(step.mca_exceptions, 0);
+            assert!(step.log_n() <= 32);
+            assert!(step.d + step.r <= 32);
+            assert!(
+                step.analytic_table_bytes_for_ext(s_idx == 0, p.ext) <= CAP128_TABLE_BYTES_LIMIT
+            );
+            if step.kind == BlockKind::D {
+                for fold_i in 0..step.b {
+                    let ng = p
+                        .fresh_groups_for_dim(step, step.d - 1 - fold_i)
+                        .expect("fresh_groups_for_dim must succeed");
+                    assert_eq!(ng, 1);
+                }
+            }
+        }
+
+        let name = cap128_config_name(p);
+        assert_eq!(select_cap128_plan(&plans, &name).unwrap(), *p);
+        seen_names.push(name);
+    }
+
+    // Verify all 20 config names are distinct.
+    seen_names.sort();
+    seen_names.dedup();
+    assert_eq!(seen_names.len(), 20);
+
+    // Verify first-batch selection (r <= 2): exactly 10 plans (3 quadratic + 7 cubic).
+    let first_batch = select_cap128_plans_max_r(&plans, 2).expect("select r <= 2");
+    assert_eq!(first_batch.len(), 10);
+    let first_batch_names: Vec<String> = first_batch.iter().map(cap128_config_name).collect();
+    assert_eq!(
+        first_batch_names,
+        vec![
+            "cap128_m20_r2_e2",
+            "cap128_m20_r4_e2",
+            "cap128_m22_r2_e3",
+            "cap128_m22_r4_e2",
+            "cap128_m24_r2_e3",
+            "cap128_m24_r4_e3",
+            "cap128_m26_r2_e3",
+            "cap128_m26_r4_e3",
+            "cap128_m28_r2_e3",
+            "cap128_m28_r4_e3",
+        ]
+    );
+
+    // Parameter binding sensitivity: mutating ext, target, g, or policy changes params hash.
+    let base = first_batch[2].clone(); // cap128_m22_r2_e3
+    let base_hash = compute_params_hash::<Blake3Backend>(&base);
+    let mut mod_target = base.clone();
+    mod_target.target += 1;
+    assert_ne!(compute_params_hash::<Blake3Backend>(&mod_target), base_hash);
+    let mut mod_g = base.clone();
+    mod_g.g += 1;
+    assert_ne!(compute_params_hash::<Blake3Backend>(&mod_g), base_hash);
+    let mut mod_ext = base.clone();
+    mod_ext.ext = 2;
+    assert_ne!(compute_params_hash::<Blake3Backend>(&mod_ext), base_hash);
+    let mut mod_policy = base.clone();
+    mod_policy.policy = Some("other".to_string());
+    assert_ne!(compute_params_hash::<Blake3Backend>(&mod_policy), base_hash);
+
+    // Legacy plans.json plans retain V2 canonical bytes unchanged.
+    let legacy_plans = load_all_plans(plans_json_path()).unwrap();
+    assert!(
+        legacy_plans[0]
+            .canonical_bytes()
+            .starts_with(b"SIFT_RS_PCS_PLAN_FP2_DIRECT_V2")
     );
 }
