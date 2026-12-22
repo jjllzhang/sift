@@ -10,16 +10,17 @@ Research prototype and reproducible benchmark harness for Sift, a Reed–Solomon
 - **Hash backend**: Default **SHA3-256** (136-byte Keccak-f[1600] absorption rate, canonical 16-byte Merkle node header), with optional **BLAKE3** comparison.
 - **Schedules**: Loaded verbatim from [`repro/data/plans.json`](repro/data/plans.json) preserving every field (`steps`, `kind`/`order`/`A`/`Lbits`/`h`/`c`/`t`/`groups`, `z`/`tail = 0`).
 
-## Core Configurations ($d = 24$, `mode=RBRKS`, `weights=[0,0]`, direct terminal)
+## Core Configurations ($d \in \{18, 20, 22, 24, 26, 28\}$, $R_0 \in \{1/2, 1/4, 1/8, 1/16\}$, `mode=RBRKS`, `weights=[0,0]`, direct terminal)
 
-1. `m24_r2_s1_local` — $R_0 = 1/2$, `shrink=1`, Local (analytic 154.56 KiB, init table 256 MiB, peak ext table 256 MiB, 102.16 bits)
-2. `m24_r4_s1_local` — $R_0 = 1/4$, `shrink=1`, Local (analytic 114.99 KiB, init table 512 MiB, peak ext table 512 MiB, 102.03 bits)
-3. `m24_r16_s1_local` — $R_0 = 1/16$, `shrink=1`, Local (analytic 102.51 KiB, init table 2048 MiB, peak ext table 1024 MiB, 102.26 bits)
-4. `m24_r2_s1_johnson` — $R_0 = 1/2$, `shrink=1`, Johnson (analytic 185.54 KiB, 102.09 bits)
-5. `m24_r16_s1_johnson` — $R_0 = 1/16$, `shrink=1`, Johnson (analytic 120.43 KiB, 102.27 bits)
-6. `m24_r16_s0_local` — $R_0 = 1/16$, `shrink=0`, Local relaxed no-halving (analytic 102.51 KiB; coincides with `shrink=1` because $T > e + 1$ constrains block 0 to $b = 7$)
+`CORE_CONFIGS` includes all 40 feasible `shrink=1` (Local & Johnson) schedules across $d \in \{18, 20, 22, 24, 26, 28\}$ and $R_0 \in \{1/2, 1/4, 1/8, 1/16\}$, plus `m24_r16_s0_local` (41 core configurations total). For $d = 24$, the rates are:
 
-Optional schedules (`m24_r4_s1_johnson`, `m24_r8_s1_local`, `m24_r8_s1_johnson`, `m24_r2_s0_local`, `m24_r4_s0_local`, `m24_r8_s0_local`, `m20_*`, `m28_r2_*`) are supported via `bench_runner single --config <name>`. Note that under $Q = p^2$, $g = 106$, and fold cap $b \le 8$, $T = \lfloor Q / 2^{107} \rfloor = 2{,}097{,}151$ renders $m = 28$ with $R_0 \le 1/4$ infeasible ($T \le e + 1$).
+1. `m24_r2_s1_local` / `m24_r2_s1_johnson` — $R_0 = 1/2$, `shrink=1` (analytic 154.56 / 185.54 KiB, init table 256 MiB, peak ext table 256 MiB)
+2. `m24_r4_s1_local` / `m24_r4_s1_johnson` — $R_0 = 1/4$, `shrink=1` (analytic 114.99 / 131.01 KiB, init table 512 MiB, peak ext table 512 MiB)
+3. `m24_r8_s1_local` / `m24_r8_s1_johnson` — $R_0 = 1/8$, `shrink=1` (analytic 102.28 / 117.31 KiB, init table 1024 MiB, peak ext table 1024 MiB)
+4. `m24_r16_s1_local` / `m24_r16_s1_johnson` — $R_0 = 1/16$, `shrink=1` (analytic 102.51 / 120.43 KiB, init table 2048 MiB, peak ext table 1024 MiB)
+5. `m24_r16_s0_local` — $R_0 = 1/16$, `shrink=0`, Local relaxed no-halving (analytic 102.51 KiB; coincides with `shrink=1` because $T > e + 1$ constrains block 0 to $b = 7$)
+
+All remaining 39 feasible `shrink=0` schedules (`OPTIONAL_CONFIGS`) are supported via `bench_runner single --config <name>` or `bench_runner suite --configs ...`. Note that under $Q = p^2$, $g = 106$, and fold cap $b \le 8$, $T = \lfloor Q / 2^{107} \rfloor = 2{,}097{,}151$ renders $m = 26$ with $R_0 = 1/16$ and $m = 28$ with $R_0 \le 1/4$ infeasible ($T \le e + 1$).
 
 ## Reproduce
 
@@ -27,7 +28,7 @@ Optional schedules (`m24_r4_s1_johnson`, `m24_r8_s1_local`, `m24_r8_s1_johnson`,
 # 1. Verify official Python certificate & schedule archive
 (cd repro && sh verify-all.sh)
 
-# 2. Format, typecheck & run unit + correctness tests (matches_naive, 108-plan check, tamper/direct-terminal rejection, m=20/m=24 completeness)
+# 2. Format, typecheck & run unit + correctness tests (matches_naive, 240-plan check, tamper/direct-terminal rejection, m=18/m=20/m=24 completeness)
 cargo fmt --check
 cargo check --all-targets
 cargo test --release

@@ -62,12 +62,12 @@ enum Cmd {
         #[arg(long, default_value_t = 3)]
         reps: usize,
         /// Also measure 1-thread Commit/Open for 1T vs 32T prover comparison.
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         include_1t_prover: bool,
-        /// Also measure BLAKE3 comparison on all core configurations at 32T.
-        #[arg(long, default_value_t = true)]
+        /// Also measure BLAKE3 comparison on all selected configurations at 32T.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         include_blake3: bool,
-        /// Optional list of specific config names (defaults to the 6 core configurations).
+        /// Optional list of specific config names (defaults to all CORE_CONFIGS).
         #[arg(long)]
         configs: Vec<String>,
     },

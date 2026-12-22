@@ -312,7 +312,7 @@ def brief(o):
 def run():
     answers = []
     for mode in ['RBRKS']:
-        for d in (20, 24, 28):
+        for d in (18, 20, 22, 24, 26, 28):
             for r in (1, 2, 3, 4):
                 for use in (False, True):
                     for shrink in (1, 0):
