@@ -1,0 +1,160 @@
+{
+  "config_name": "cap128_m22_r4_e2",
+  "is_core": true,
+  "hash_backend": "BLAKE3",
+  "prover_threads": 32,
+  "reps": 1,
+  "mode": "RBRKS",
+  "d": 22,
+  "r0_den": 4,
+  "shrink": 0,
+  "allow_large_lists": true,
+  "pow_bits": 0,
+  "security_bits_analytic": 100.00979665158069,
+  "ext_degree": 2,
+  "target": 101,
+  "g": 104,
+  "z": 8,
+  "policy": "cap128",
+  "r_schedule": "2,10,15",
+  "b_schedule": "4,5,5",
+  "logn_schedule": "20,23,23",
+  "first_radius_pct": 61.59992218017578,
+  "seed": 5906189436688925185,
+  "analytic_total_kib": 84.84750555665903,
+  "analytic_commit_bytes": 448,
+  "analytic_open_kib": 84.41000555665903,
+  "analytic_tree_nodes": 1800.1258317914433,
+  "analytic_tree_perms": 1979.1231483301544,
+  "analytic_init_table_mib": 128.0,
+  "analytic_peak_ext_table_mib": 4096.0,
+  "analytic_compressed_draws": 172,
+  "measured_commit_bytes": 448,
+  "measured_open_bytes_median": 86368,
+  "measured_total_bytes_median": 86816,
+  "measured_total_kib_median": 84.78125,
+  "completeness_ok": true,
+  "transcript_sync_ok": true,
+  "proof_parse_ok": true,
+  "commit_total_ms": 132.577306,
+  "commit_encoding_ms": 79.59689,
+  "commit_merkle_ms": 27.582802,
+  "commit_initial_eval_ms": 25.358224,
+  "open_total_ms": 2753.5040679999997,
+  "open_folds_ms": 104.148297,
+  "open_sumcheck_ms": 3.59984,
+  "open_reencoding_ms": 1763.2546370000002,
+  "open_reencoding_ntt_ms": 1231.925584,
+  "open_reencoding_merkle_ms": 530.0619240000001,
+  "open_reencoding_eval_ms": 1.2671290000000002,
+  "open_multiproof_ms": 426.485072,
+  "prover_commit_plus_open_ms": 2886.081374,
+  "verify_1t_total_ms": 1.200029,
+  "verify_1t_parse_transcript_ms": 0.307772,
+  "verify_1t_merkle_ms": 0.409904,
+  "verify_1t_domain_ops_ms": 0.468563,
+  "verify_32t_total_ms": 1.6192229999999999,
+  "verify_32t_parse_transcript_ms": 0.29541300000000004,
+  "verify_32t_merkle_ms": 0.471564,
+  "verify_32t_domain_ops_ms": 0.839636,
+  "verify_merkle_nodes_median": 1798,
+  "verify_merkle_perms_median": 3915,
+  "verify_fs_hash_calls_median": 173,
+  "verify_fs_perms_median": 345,
+  "verify_total_hashes_median": 1971,
+  "verify_total_perms_median": 4260,
+  "verify_hashes_x1e3": 1.971,
+  "verify_perms_x1e3": 4.26,
+  "peak_rss_after_commit_mib": 300.0,
+  "peak_rss_total_mib": 8899.4375,
+  "raw_commit_ms": [
+    132.577306
+  ],
+  "raw_open_ms": [
+    2753.5040679999997
+  ],
+  "raw_verify_1t_ms": [
+    1.200029
+  ],
+  "raw_verify_32t_ms": [
+    1.6192229999999999
+  ],
+  "raw_total_bytes": [
+    86816
+  ],
+  "raw_seeds": [
+    5906189436688925185
+  ],
+  "raw_commit_bytes": [
+    448
+  ],
+  "raw_open_bytes": [
+    86368
+  ],
+  "raw_commit_encoding_ms": [
+    79.59689
+  ],
+  "raw_commit_merkle_ms": [
+    27.582802
+  ],
+  "raw_commit_initial_eval_ms": [
+    25.358224
+  ],
+  "raw_open_folds_ms": [
+    104.148297
+  ],
+  "raw_open_sumcheck_ms": [
+    3.59984
+  ],
+  "raw_open_reencoding_ms": [
+    1763.2546370000002
+  ],
+  "raw_open_reencoding_ntt_ms": [
+    1231.925584
+  ],
+  "raw_open_reencoding_merkle_ms": [
+    530.0619240000001
+  ],
+  "raw_open_reencoding_eval_ms": [
+    1.2671290000000002
+  ],
+  "raw_open_multiproof_ms": [
+    426.485072
+  ],
+  "raw_prover_total_ms": [
+    2886.081374
+  ],
+  "raw_verify_1t_parse_transcript_ms": [
+    0.307772
+  ],
+  "raw_verify_1t_merkle_ms": [
+    0.409904
+  ],
+  "raw_verify_1t_domain_ops_ms": [
+    0.468563
+  ],
+  "raw_verify_32t_parse_transcript_ms": [
+    0.29541300000000004
+  ],
+  "raw_verify_32t_merkle_ms": [
+    0.471564
+  ],
+  "raw_verify_32t_domain_ops_ms": [
+    0.839636
+  ],
+  "raw_peak_rss_after_commit_mib": [
+    300.0
+  ],
+  "raw_peak_rss_total_mib": [
+    8899.4375
+  ],
+  "raw_completeness_ok": [
+    true
+  ],
+  "raw_transcript_sync_ok": [
+    true
+  ],
+  "raw_proof_parse_ok": [
+    true
+  ]
+}
