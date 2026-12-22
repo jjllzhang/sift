@@ -1,0 +1,29 @@
+short 324 entries match
+half 84 entries match
+Passed 112 honest algebra checks over F_65537 with 3 blocks and direct terminal verification.
+108 plans passed; independent sibling expectations agree.
+Rate, finite, continuous (1e-4) 4997 6862 6885 triangles 67 multiplicity-cap pairs 160800
+Rate, finite, continuous (1e-4) 2497 4642 4675 triangles 37 multiplicity-cap pairs 160800
+Verified 48 higher-order profiles.
+Two words: 3/20 2156 24 4 one independent sampling index count 52
+Two words: 147/1000 1002 12 4 one independent sampling index count 51
+Two words: 281/2000 1508 18 4 one independent sampling index count 50
+Johnson 144 185.398 KiB open 185.539 KiB total 4655 nodes 5079 perms 104471 mult [837, 131] draws
+First 160 175.038 KiB open 175.194 KiB total 4390 nodes 4787 perms 98689 mult [843, 133] draws
+Higher 160 171.954 KiB open 172.11 KiB total 4254 nodes 4639 perms 107495 mult [1502, 179] draws
+Single 944 154.838 KiB open 155.76 KiB total 3721 nodes 4061 perms 103077 mult [2458, 815] draws
+Local 656 153.919 KiB open 154.56 KiB total 3706 nodes 4044 perms 106099 mult [2621, 420] draws
+0: A 1308498 t 156 h 39 c 4 group 5, bytes 87803.0591
+1: A 147325 t 38 h 26 c 4 group 5, bytes 29359.2945
+2: A 46336 t 31 h 7 c 0 group 2, bytes 21729.5723
+3: A 8176 t 22 h 7 c 0 group 2, bytes 15281.0806
+Terminal g bytes 4096 terminal_sumcheck_bytes 0
+End direct mult 106099
+Security 102.16034805564595 bits (sum of all local errors <= 2^-100)
+Threshold halving: ideal shift exponent for comparison only 256 157
+20 2 133.61 126.16 123.28 110.88 119.121
+24 2 185.54 175.19 172.11 154.56 165.426
+28 2 380.36 359.06 354.45 303.85 345.415
+20 4 94.41 89.01 86.52 83.30 83.310
+24 4 131.01 123.33 120.76 114.99 117.025
+10 exact relaxed optima and paths agree. All 5 feasible F_p2 strict separations hold (m=28, R0=1/4 hits T <= e+1 boundary).

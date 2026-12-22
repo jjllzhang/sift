@@ -1,0 +1,4 @@
+short 324 entries match
+half 84 entries match
+Passed 112 honest algebra checks over F_65537 with 3 blocks and direct terminal verification.
+108 plans passed; independent sibling expectations agree.
