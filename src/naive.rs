@@ -1,33 +1,34 @@
-//! Independent naive O(N^2) reference implementation over Goldilocks quadratic extension K
-//! (`F_p[u]/(u^2 - 7)`) mirroring repro/data/test185.py (Horner encoding, dense eq, dense inner
-//! products at every round, direct terminal MLE/Horner/deferred verification, and Lagrange column
-//! recovery) used for `matches_naive` correctness tests.
+//! Independent naive O(N^2) reference implementation over Goldilocks extension fields
+//! (K2 = F_p[u]/(u^2 - 7) and K3 = F_p[u]/(u^3 - 7)) mirroring repro/data/test185.py
+//! (Horner encoding, dense eq, dense inner products at every round, direct terminal
+//! MLE/Horner/deferred verification, and Lagrange column recovery) used for `matches_naive`
+//! correctness tests.
 
-use crate::field::{F, K};
+use crate::field::{ExtField, F, K};
 use crate::hash::{HashBackend, compute_params_hash};
 use crate::ntt::{encode_table_f_naive, encode_table_k_naive, horner_k_at_base};
 use crate::pcs::{Commitment, Proof};
-use crate::plan::{Plan, fresh_groups_for_dim};
+use crate::plan::Plan;
 use crate::poly::{DeferredKind, DeferredTerm};
 use crate::transcript::{MsgTag, StepTag, Transcript};
 
-pub fn dot_k(a: &[K], b: &[K]) -> K {
+pub fn dot_k<E: ExtField>(a: &[E], b: &[E]) -> E {
     assert_eq!(a.len(), b.len());
-    let mut acc = K::ZERO;
+    let mut acc = E::ZERO;
     for (&x, &y) in a.iter().zip(b.iter()) {
         acc += x * y;
     }
     acc
 }
 
-pub fn fold_naive(a: &[K], t: K) -> Vec<K> {
+pub fn fold_naive<E: ExtField>(a: &[E], t: E) -> Vec<E> {
     assert!(a.len() >= 2 && a.len() % 2 == 0);
     a.chunks_exact(2)
-        .map(|pair| K::lerp(pair[0], pair[1], t))
+        .map(|pair| E::lerp(pair[0], pair[1], t))
         .collect()
 }
 
-pub fn mle_naive(a: &[K], z: &[K]) -> K {
+pub fn mle_naive<E: ExtField>(a: &[E], z: &[E]) -> E {
     assert_eq!(a.len(), 1usize << z.len());
     let mut cur = a.to_vec();
     for &t in z {
@@ -36,16 +37,16 @@ pub fn mle_naive(a: &[K], z: &[K]) -> K {
     cur[0]
 }
 
-pub fn eq_naive(z: &[K]) -> Vec<K> {
+pub fn eq_naive<E: ExtField>(z: &[E]) -> Vec<E> {
     let n = 1usize << z.len();
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let mut prod = K::ONE;
+        let mut prod = E::ONE;
         for (j, &x) in z.iter().enumerate() {
             if (i >> j) & 1 == 1 {
                 prod *= x;
             } else {
-                prod *= K::ONE - x;
+                prod *= E::ONE - x;
             }
         }
         out.push(prod);
@@ -53,24 +54,28 @@ pub fn eq_naive(z: &[K]) -> Vec<K> {
     out
 }
 
-pub fn deferred_naive(terms: &[DeferredTerm], challenges: &[K], terminal_g: &[K]) -> K {
-    let mut acc = K::ZERO;
+pub fn deferred_naive<E: ExtField>(
+    terms: &[DeferredTerm<E>],
+    challenges: &[E],
+    terminal_g: &[E],
+) -> E {
+    let mut acc = E::ZERO;
     for term in terms {
         let prefix = &challenges[term.start_chal..];
         let (weight, val) = match &term.kind {
             DeferredKind::Eq(a) => {
-                let mut w = K::ONE;
+                let mut w = E::ONE;
                 for (&ai, &ri) in a[..prefix.len()].iter().zip(prefix.iter()) {
-                    w *= K::lerp(K::ONE - ai, ai, ri);
+                    w *= E::lerp(E::ONE - ai, ai, ri);
                 }
                 let v = mle_naive(terminal_g, &a[prefix.len()..]);
                 (w, v)
             }
             DeferredKind::Pow(x) => {
-                let mut w = K::ONE;
+                let mut w = E::ONE;
                 let mut cur_x = *x;
                 for &ri in prefix {
-                    w *= K::lerp_base(F::ONE, cur_x, ri);
+                    w *= E::lerp_base(F::ONE, cur_x, ri);
                     cur_x = cur_x.square();
                 }
                 let v = horner_k_at_base(terminal_g, cur_x);
@@ -85,10 +90,10 @@ pub fn deferred_naive(terms: &[DeferredTerm], challenges: &[K], terminal_g: &[K]
 /// Lagrange column recovery mirroring repro/data/test185.py::recover.
 /// Given `k` pairs `(x_j, col_j)` where each `col_j` has length `width`, recovers the
 /// interleaved message of length `width * k`.
-pub fn recover_columns_naive(columns: &[(F, Vec<K>)], k: usize) -> Vec<K> {
+pub fn recover_columns_naive<E: ExtField>(columns: &[(F, Vec<E>)], k: usize) -> Vec<E> {
     assert!(columns.len() >= k && k >= 1);
     let width = columns[0].1.len();
-    let mut rows = vec![vec![K::ZERO; k]; width];
+    let mut rows = vec![vec![E::ZERO; k]; width];
     let subset = &columns[..k];
 
     for (j, (xj, col_j)) in subset.iter().enumerate() {
@@ -126,25 +131,38 @@ pub fn recover_columns_naive(columns: &[(F, Vec<K>)], k: usize) -> Vec<K> {
     out
 }
 
+/// Run an independent naive O(N^2) dense-algebra check over the default quadratic extension K = K2.
+pub fn check_matches_naive<H: HashBackend>(
+    plan: &Plan,
+    message: &[F],
+    z: &[K],
+    y: K,
+    cm: &Commitment<K>,
+    proof: &Proof<K>,
+) {
+    check_matches_naive_ext::<H, K>(plan, message, z, y, cm, proof);
+}
+
 /// Run an independent naive O(N^2) dense-algebra check against the commitment and proof produced
-/// by the fast prover, verifying:
+/// by the fast prover for extension field E, verifying:
 /// 1. Every table encoding matches naive Horner column-by-column;
 /// 2. Every sumcheck polynomial (H_0, H_2), slope, fresh pair, and initial evaluation matches naive dense MLE/dot;
 /// 3. Dense inner product <M, W> == w_run holds at every single fold and batch transition;
 /// 4. Lagrange interpolation on k columns recovers both the folded row and parent table rows;
 /// 5. Explicit terminal vector g equals the naive folded original message and directly satisfies
 ///    all retained OOD MLEs, all final shift Horner equations, and the deferred constraint <g, W> == claim.
-pub fn check_matches_naive<H: HashBackend>(
+pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
     plan: &Plan,
     message: &[F],
-    z: &[K],
-    y: K,
-    cm: &Commitment,
-    proof: &Proof,
+    z: &[E],
+    y: E,
+    cm: &Commitment<E>,
+    proof: &Proof<E>,
 ) {
+    assert_eq!(plan.ext, E::DEGREE, "plan.ext mismatch with field E");
     let params_hash = compute_params_hash::<H>(plan);
     let mut transcript = Transcript::<H>::new(params_hash);
-    let mut a: Vec<K> = message.iter().copied().map(K::from_base).collect();
+    let mut a: Vec<E> = message.iter().copied().map(E::from_base).collect();
     let original = a.clone();
 
     assert_eq!(mle_naive(&a, z), y, "initial MLE claim mismatch");
@@ -152,7 +170,7 @@ pub fn check_matches_naive<H: HashBackend>(
     let step0 = &plan.steps[0];
     let naive_table0_f = encode_table_f_naive(message, step0.b, step0.r);
     transcript.absorb_root(&cm.root);
-    let init_pts0 = transcript
+    let init_pts0: Vec<Vec<E>> = transcript
         .sample_power_group_points(StepTag::CommitSeed, step0.h, step0.d, step0.groups)
         .unwrap();
     for (i, pt) in init_pts0.iter().enumerate() {
@@ -171,19 +189,19 @@ pub fn check_matches_naive<H: HashBackend>(
     let mut w = eq_naive(z);
     let mut claim = y;
     let mut terms = vec![DeferredTerm {
-        coeff: K::ONE,
+        coeff: E::ONE,
         start_chal: 0,
         kind: DeferredKind::Eq(z.to_vec()),
     }];
     assert_eq!(dot_k(&a, &w), claim);
 
-    let mut pins: Vec<(Vec<K>, K)> = init_pts0
+    let mut pins: Vec<(Vec<E>, E)> = init_pts0
         .into_iter()
         .enumerate()
         .map(|(i, pt)| (pt, cm.evals[i]))
         .collect();
 
-    let mut cur_table_k: Vec<K> = naive_table0_f.into_iter().map(K::from_base).collect();
+    let mut cur_table_k: Vec<E> = naive_table0_f.into_iter().map(E::from_base).collect();
     let mut all_challenges = Vec::new();
     let num_blocks = plan.steps.len();
 
@@ -197,12 +215,12 @@ pub fn check_matches_naive<H: HashBackend>(
             let fmsg = &blk_msg.folds[fold_idx];
 
             // Naive H_0 and H_2.
-            let a0: Vec<K> = a.iter().step_by(2).copied().collect();
-            let a1: Vec<K> = a.iter().skip(1).step_by(2).copied().collect();
-            let w0: Vec<K> = w.iter().step_by(2).copied().collect();
-            let w1: Vec<K> = w.iter().skip(1).step_by(2).copied().collect();
-            let da: Vec<K> = a0.iter().zip(a1.iter()).map(|(&x, &y)| y - x).collect();
-            let dw: Vec<K> = w0.iter().zip(w1.iter()).map(|(&x, &y)| y - x).collect();
+            let a0: Vec<E> = a.iter().step_by(2).copied().collect();
+            let a1: Vec<E> = a.iter().skip(1).step_by(2).copied().collect();
+            let w0: Vec<E> = w.iter().step_by(2).copied().collect();
+            let w1: Vec<E> = w.iter().skip(1).step_by(2).copied().collect();
+            let da: Vec<E> = a0.iter().zip(a1.iter()).map(|(&x, &y)| y - x).collect();
+            let dw: Vec<E> = w0.iter().zip(w1.iter()).map(|(&x, &y)| y - x).collect();
             let naive_h0 = dot_k(&a0, &w0);
             let naive_h2 = dot_k(&da, &dw);
             assert_eq!(
@@ -223,9 +241,9 @@ pub fn check_matches_naive<H: HashBackend>(
             transcript.absorb_quad(fmsg.h0, fmsg.h2);
             transcript.absorb_k_slice(MsgTag::Slopes, &fmsg.slopes);
 
-            let fresh_pts = if step.kind.has_fresh_evals() {
-                let ng = fresh_groups_for_dim(&plan.mode, step, cur_d - 1).unwrap();
-                let q_pts = transcript
+            let fresh_pts: Vec<Vec<E>> = if step.kind.has_fresh_evals() {
+                let ng = plan.fresh_groups_for_dim(step, cur_d - 1).unwrap();
+                let q_pts: Vec<Vec<E>> = transcript
                     .sample_power_group_points(StepTag::FoldFreshPoints, step.c, cur_d - 1, ng)
                     .unwrap();
                 assert_eq!(fmsg.fresh_pairs.len(), step.c);
@@ -240,7 +258,7 @@ pub fn check_matches_naive<H: HashBackend>(
                 Vec::new()
             };
 
-            let beta = transcript.sample_k(StepTag::FoldChallenge);
+            let beta: E = transcript.sample_k(StepTag::FoldChallenge);
             rs.push(beta);
             all_challenges.push(beta);
 
@@ -266,10 +284,10 @@ pub fn check_matches_naive<H: HashBackend>(
             }
 
             if step.kind.has_fresh_evals() {
-                let gamma = transcript.sample_k(StepTag::FoldFreshBatch);
+                let gamma: E = transcript.sample_k(StepTag::FoldFreshBatch);
                 let mut gp = gamma;
                 for (m_idx, q) in fresh_pts.iter().enumerate() {
-                    let y_m = K::lerp(fmsg.fresh_pairs[m_idx].0, fmsg.fresh_pairs[m_idx].1, beta);
+                    let y_m = E::lerp(fmsg.fresh_pairs[m_idx].0, fmsg.fresh_pairs[m_idx].1, beta);
                     assert_eq!(mle_naive(&a, q), y_m);
                     let ev = eq_naive(q);
                     for (wv, evv) in w.iter_mut().zip(ev.iter()) {
@@ -332,7 +350,7 @@ pub fn check_matches_naive<H: HashBackend>(
             let next_blk_msg = &proof.blocks[blk_idx + 1];
             let next_root = next_blk_msg.root.expect("next block must have root");
             transcript.absorb_root(&next_root);
-            let next_pts = transcript
+            let next_pts: Vec<Vec<E>> = transcript
                 .sample_power_group_points(
                     StepTag::ShiftSeed,
                     next_step.h,
@@ -347,7 +365,7 @@ pub fn check_matches_naive<H: HashBackend>(
 
             let query_indices =
                 transcript.sample_dyadic_indices(StepTag::ShiftQueries, log_n, step.t);
-            let gamma = transcript.sample_k(StepTag::ShiftBatch);
+            let gamma: E = transcript.sample_k(StepTag::ShiftBatch);
             let mut gp = gamma;
 
             for (pt, val) in &pins {
@@ -392,7 +410,7 @@ pub fn check_matches_naive<H: HashBackend>(
 
             cur_table_k = encode_table_k_naive(&a, next_step.b, next_step.r);
         } else {
-            // Direct terminal check against explicit g in K^{2^{z_f}}.
+            // Direct terminal check against explicit g in E^{2^{z_f}}.
             assert_eq!(proof.terminal_g.len(), 1usize << plan.z);
             assert_eq!(proof.terminal_g, a, "terminal vector g mismatch");
             let mut reduced = original.clone();
