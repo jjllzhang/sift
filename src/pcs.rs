@@ -1,11 +1,11 @@
-use crate::field::{F, FieldError, K, verify_field_parameters};
+use crate::field::{ExtField, F, FieldError, K, verify_field_parameters};
 use crate::hash::{Digest, HashBackend, compute_params_hash, params_id_from_hash};
 use crate::merkle::{
     MerkleTree, MerkleVerifyWork, compute_sibling_positions, verify_multiproof_f,
     verify_multiproof_k,
 };
 use crate::ntt::{encode_table_f, encode_table_k, horner_k_at_base};
-use crate::plan::{Plan, PlanError, fresh_groups_for_dim};
+use crate::plan::{Plan, PlanError};
 use crate::poly::{
     DeferredKind, DeferredTerm, add_scaled_eqs, add_scaled_pows, dot_col_f, dot_col_k, eq_table,
     eval_deferred_direct, fold_f_to_k, fold_k, fresh_evals_f, fresh_evals_k, mle_k, mle_multi_f,
@@ -70,30 +70,48 @@ impl From<PlanError> for PcsError {
     }
 }
 
-/// Public commitment cm = (R_0, (v_i^{(0)})_{i=1}^{h_0}).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commitment {
-    pub root: Digest,
-    pub evals: Vec<K>,
+fn check_plan_ext<E: ExtField>(plan: &Plan) -> Result<(), PcsError> {
+    if plan.ext != E::DEGREE {
+        return Err(PcsError::Plan(PlanError(format!(
+            "plan extension degree {} does not match field degree {}",
+            plan.ext,
+            E::DEGREE
+        ))));
+    }
+    Ok(())
 }
 
-impl Commitment {
+/// Public commitment cm = (R_0, (v_i^{(0)})_{i=1}^{h_0}).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commitment<E: ExtField = K> {
+    pub root: Digest,
+    pub evals: Vec<E>,
+}
+
+impl Commitment<K> {
     pub fn expected_bytes(plan: &Plan) -> usize {
-        32 + K::BYTES * plan.steps[0].h
+        Self::expected_bytes_ext(plan)
+    }
+}
+
+impl<E: ExtField> Commitment<E> {
+    pub fn expected_bytes_ext(plan: &Plan) -> usize {
+        32 + E::BYTES * plan.steps[0].h
     }
 
-    /// Canonical zero-framing serialization: 32-byte root followed by h_0 * 16-byte LE K elements.
+    /// Canonical zero-framing serialization: 32-byte root followed by h_0 * E::BYTES LE elements.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(32 + self.evals.len() * K::BYTES);
+        let mut out = Vec::with_capacity(32 + self.evals.len() * E::BYTES);
         out.extend_from_slice(&self.root);
         for &v in &self.evals {
-            out.extend_from_slice(&v.to_le_bytes());
+            v.extend_le(&mut out);
         }
         out
     }
 
     pub fn from_bytes(plan: &Plan, bytes: &[u8]) -> Result<Self, PcsError> {
-        let expected = Self::expected_bytes(plan);
+        check_plan_ext::<E>(plan)?;
+        let expected = Self::expected_bytes_ext(plan);
         if bytes.len() != expected {
             return Err(PcsError::ProofParseError(format!(
                 "commitment length mismatch: expected {expected}, got {}",
@@ -105,15 +123,15 @@ impl Commitment {
         let h0 = plan.steps[0].h;
         let mut evals = Vec::with_capacity(h0);
         for i in 0..h0 {
-            let off = 32 + i * K::BYTES;
-            evals.push(K::from_le_slice(&bytes[off..off + K::BYTES])?);
+            let off = 32 + i * E::BYTES;
+            evals.push(E::from_le_slice(&bytes[off..off + E::BYTES])?);
         }
         Ok(Self { root, evals })
     }
 }
 
 /// Private prover state produced by Commit and reused across Open calls.
-pub struct ProverState<H: HashBackend> {
+pub struct ProverState<H: HashBackend, E: ExtField = K> {
     pub plan: Plan,
     pub params_hash: Digest,
     pub params_id: [u8; 8],
@@ -121,49 +139,49 @@ pub struct ProverState<H: HashBackend> {
     pub table0: Vec<F>,
     pub tree0: MerkleTree<H>,
     pub commit_link: Digest,
-    pub init_points: Vec<Vec<K>>,
+    pub init_points: Vec<Vec<E>>,
     pub commit_transcript: TranscriptState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FoldRoundMsg {
-    pub h0: K,
-    pub h2: K,
-    pub slopes: Vec<K>,
-    pub fresh_pairs: Vec<(K, K)>,
+pub struct FoldRoundMsg<E: ExtField = K> {
+    pub h0: E,
+    pub h2: E,
+    pub slopes: Vec<E>,
+    pub fresh_pairs: Vec<(E, E)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockMsg {
+pub struct BlockMsg<E: ExtField = K> {
     /// None for block 0 (stored in Commitment); Some(R_iota) for iota >= 1.
     pub root: Option<Digest>,
     /// Empty for block 0 (stored in Commitment); h_iota elements for iota >= 1.
-    pub init_evals: Vec<K>,
-    pub folds: Vec<FoldRoundMsg>,
+    pub init_evals: Vec<E>,
+    pub folds: Vec<FoldRoundMsg<E>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BlockOpening {
+pub enum BlockOpening<E: ExtField = K> {
     Base {
         columns: Vec<Vec<F>>,
         siblings: Vec<Digest>,
     },
     Ext {
-        columns: Vec<Vec<K>>,
+        columns: Vec<Vec<E>>,
         siblings: Vec<Digest>,
     },
 }
 
-/// Opening proof pi (direct terminal verification: explicit terminal_g in K^{2^{z_f}},
+/// Opening proof pi (direct terminal verification: explicit terminal_g in E^{2^{z_f}},
 /// no terminal sumcheck messages).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proof {
-    pub blocks: Vec<BlockMsg>,
-    pub terminal_g: Vec<K>,
-    pub openings: Vec<BlockOpening>,
+pub struct Proof<E: ExtField = K> {
+    pub blocks: Vec<BlockMsg<E>>,
+    pub terminal_g: Vec<E>,
+    pub openings: Vec<BlockOpening<E>>,
 }
 
-impl Proof {
+impl<E: ExtField> Proof<E> {
     /// Canonical zero-framing serialization matching the analytic communication cost model byte-for-byte.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(200 * 1024);
@@ -172,22 +190,22 @@ impl Proof {
                 out.extend_from_slice(root);
             }
             for &v in &blk.init_evals {
-                out.extend_from_slice(&v.to_le_bytes());
+                v.extend_le(&mut out);
             }
             for fold in &blk.folds {
-                out.extend_from_slice(&fold.h0.to_le_bytes());
-                out.extend_from_slice(&fold.h2.to_le_bytes());
+                fold.h0.extend_le(&mut out);
+                fold.h2.extend_le(&mut out);
                 for &s in &fold.slopes {
-                    out.extend_from_slice(&s.to_le_bytes());
+                    s.extend_le(&mut out);
                 }
                 for &(p0, p1) in &fold.fresh_pairs {
-                    out.extend_from_slice(&p0.to_le_bytes());
-                    out.extend_from_slice(&p1.to_le_bytes());
+                    p0.extend_le(&mut out);
+                    p1.extend_le(&mut out);
                 }
             }
         }
         for &g in &self.terminal_g {
-            out.extend_from_slice(&g.to_le_bytes());
+            g.extend_le(&mut out);
         }
         for opening in &self.openings {
             match opening {
@@ -204,7 +222,7 @@ impl Proof {
                 BlockOpening::Ext { columns, siblings } => {
                     for col in columns {
                         for &v in col {
-                            out.extend_from_slice(&v.to_le_bytes());
+                            v.extend_le(&mut out);
                         }
                     }
                     for sib in siblings {
@@ -280,24 +298,34 @@ fn hex_digest(d: &Digest) -> String {
     s
 }
 
-enum CurMessage<'a> {
+enum CurMessage<'a, E: ExtField> {
     Base(&'a [F]),
-    Ext(Vec<K>),
+    Ext(Vec<E>),
 }
 
-enum OwnedTable<H: HashBackend> {
+enum OwnedTable<H: HashBackend, E: ExtField> {
     Borrowed0,
-    OwnedExt { table: Vec<K>, tree: MerkleTree<H> },
+    OwnedExt { table: Vec<E>, tree: MerkleTree<H> },
 }
 
-/// Commit(plan, M): base-field RS encoding, Merkle root R_0, CommitSeed sampling, initial h_0 MLEs.
+/// Commit(plan, M) over the default quadratic extension K = K2.
 pub fn commit<H: HashBackend>(
     plan: &Plan,
     message: Vec<F>,
-) -> Result<(Commitment, ProverState<H>, CommitMetrics), PcsError> {
+) -> Result<(Commitment<K>, ProverState<H, K>, CommitMetrics), PcsError> {
+    commit_ext::<H, K>(plan, message)
+}
+
+/// Commit(plan, M) over any static-dispatch extension field E (K2 or K3):
+/// base-field RS encoding, Merkle root R_0, CommitSeed sampling, initial h_0 MLEs.
+pub fn commit_ext<H: HashBackend, E: ExtField>(
+    plan: &Plan,
+    message: Vec<F>,
+) -> Result<(Commitment<E>, ProverState<H, E>, CommitMetrics), PcsError> {
     let t_total = Instant::now();
     verify_field_parameters()?;
     plan.validate()?;
+    check_plan_ext::<E>(plan)?;
     let expected_len = 1usize << plan.d;
     if message.len() != expected_len {
         return Err(PcsError::InvalidMessageLength {
@@ -325,7 +353,7 @@ pub fn commit<H: HashBackend>(
     let t_eval = Instant::now();
     let mut transcript = Transcript::<H>::new(params_hash);
     transcript.absorb_root(&root0);
-    let init_points = transcript.sample_power_group_points(
+    let init_points: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,
         step0.h,
         step0.d,
@@ -365,15 +393,27 @@ pub fn commit<H: HashBackend>(
     Ok((cm, state, metrics))
 }
 
-/// Open(plan, cm, st, z, y): executes the Sift opening IOR with direct terminal verification.
+/// Open(plan, cm, st, z, y) over the default quadratic extension K = K2.
 pub fn open<H: HashBackend>(
-    cm: &Commitment,
-    st: &ProverState<H>,
+    cm: &Commitment<K>,
+    st: &ProverState<H, K>,
     z: &[K],
     y: K,
-) -> Result<(Proof, Vec<u8>, OpenMetrics), PcsError> {
+) -> Result<(Proof<K>, Vec<u8>, OpenMetrics), PcsError> {
+    open_ext::<H, K>(cm, st, z, y)
+}
+
+/// Open(plan, cm, st, z, y) over any static-dispatch extension field E (K2 or K3):
+/// executes the Sift opening IOR with direct terminal verification.
+pub fn open_ext<H: HashBackend, E: ExtField>(
+    cm: &Commitment<E>,
+    st: &ProverState<H, E>,
+    z: &[E],
+    y: E,
+) -> Result<(Proof<E>, Vec<u8>, OpenMetrics), PcsError> {
     let t_total = Instant::now();
     let plan = &st.plan;
+    check_plan_ext::<E>(plan)?;
     if z.len() != plan.d {
         return Err(PcsError::InvalidStatementLength {
             expected: plan.d,
@@ -399,14 +439,14 @@ pub fn open<H: HashBackend>(
     let mut w_vec = eq_table(z);
     let mut w_run = y;
     let step0 = &plan.steps[0];
-    let mut pins: Vec<(Vec<K>, K)> = Vec::with_capacity(step0.h);
+    let mut pins: Vec<(Vec<E>, E)> = Vec::with_capacity(step0.h);
     for i in 0..step0.h {
         pins.push((st.init_points[i].clone(), cm.evals[i]));
     }
     folds_ms += t_init.elapsed().as_secs_f64() * 1000.0;
 
-    let mut cur_msg = CurMessage::Base(&st.message);
-    let mut cur_table: OwnedTable<H> = OwnedTable::Borrowed0;
+    let mut cur_msg: CurMessage<'_, E> = CurMessage::Base(&st.message);
+    let mut cur_table: OwnedTable<H, E> = OwnedTable::Borrowed0;
 
     let num_blocks = plan.steps.len();
     let mut blocks_out = Vec::with_capacity(num_blocks);
@@ -414,7 +454,7 @@ pub fn open<H: HashBackend>(
 
     // Track per-block root/init_evals produced at the previous shift transition.
     let mut next_block_root: Option<Digest> = None;
-    let mut next_block_init_evals: Vec<K> = Vec::new();
+    let mut next_block_init_evals: Vec<E> = Vec::new();
 
     for (blk_idx, step) in plan.steps.iter().enumerate() {
         let mut fold_msgs = Vec::with_capacity(step.b);
@@ -433,7 +473,7 @@ pub fn open<H: HashBackend>(
 
             // 2. Persistent slopes.
             let t_fold = Instant::now();
-            let suffixes: Vec<&[K]> = pins.iter().map(|(a, _)| &a[1..]).collect();
+            let suffixes: Vec<&[E]> = pins.iter().map(|(a, _)| &a[1..]).collect();
             let slopes = match &cur_msg {
                 CurMessage::Base(m) => slopes_f(m, &suffixes),
                 CurMessage::Ext(m) => slopes_k(m, &suffixes),
@@ -444,8 +484,8 @@ pub fn open<H: HashBackend>(
 
             // 3. Fresh evaluation round (c > 0 route only).
             let (fresh_points, fresh_pairs) = if step.kind.has_fresh_evals() {
-                let ng = fresh_groups_for_dim(&plan.mode, step, cur_d - 1)?;
-                let q_pts = transcript.sample_power_group_points(
+                let ng = plan.fresh_groups_for_dim(step, cur_d - 1)?;
+                let q_pts: Vec<Vec<E>> = transcript.sample_power_group_points(
                     StepTag::FoldFreshPoints,
                     step.c,
                     cur_d - 1,
@@ -462,7 +502,7 @@ pub fn open<H: HashBackend>(
             };
 
             // 4. Fold challenge beta and updates.
-            let beta = transcript.sample_k(StepTag::FoldChallenge);
+            let beta: E = transcript.sample_k(StepTag::FoldChallenge);
             block_rs.push(beta);
 
             let h1 = w_run - h0.double() - h2;
@@ -483,12 +523,12 @@ pub fn open<H: HashBackend>(
 
             // 5. Batch fresh claims (c > 0 route only).
             if step.kind.has_fresh_evals() {
-                let gamma = transcript.sample_k(StepTag::FoldFreshBatch);
+                let gamma: E = transcript.sample_k(StepTag::FoldFreshBatch);
                 let mut g_pow = gamma;
-                let mut eq_terms: Vec<(K, &[K])> = Vec::with_capacity(step.c);
+                let mut eq_terms: Vec<(E, &[E])> = Vec::with_capacity(step.c);
                 for m_idx in 0..step.c {
                     let (p0, p1) = fresh_pairs[m_idx];
-                    let y_m = K::lerp(p0, p1, beta);
+                    let y_m = E::lerp(p0, p1, beta);
                     eq_terms.push((g_pow, &fresh_points[m_idx]));
                     w_run += g_pow * y_m;
                     g_pow *= gamma;
@@ -511,7 +551,7 @@ pub fn open<H: HashBackend>(
             folds: fold_msgs,
         });
 
-        let cur_m_slice: &[K] = match &cur_msg {
+        let cur_m_slice: &[E] = match &cur_msg {
             CurMessage::Ext(v) => v,
             CurMessage::Base(_) => unreachable!("at least one fold executes per block"),
         };
@@ -539,7 +579,7 @@ pub fn open<H: HashBackend>(
 
             let t_ev = Instant::now();
             transcript.absorb_root(&next_root);
-            let new_points = transcript.sample_power_group_points(
+            let new_points: Vec<Vec<E>> = transcript.sample_power_group_points(
                 StepTag::ShiftSeed,
                 next_step.h,
                 next_step.d,
@@ -575,11 +615,11 @@ pub fn open<H: HashBackend>(
 
             // Batch [old_pins, shift_queries (1..=t)].
             let t_batch = Instant::now();
-            let gamma = transcript.sample_k(StepTag::ShiftBatch);
+            let gamma: E = transcript.sample_k(StepTag::ShiftBatch);
             let mut g_pow = gamma;
 
-            let mut eq_terms: Vec<(K, &[K])> = Vec::with_capacity(pins.len());
-            let mut pow_accum: HashMap<usize, K> = HashMap::with_capacity(step.t);
+            let mut eq_terms: Vec<(E, &[E])> = Vec::with_capacity(pins.len());
+            let mut pow_accum: HashMap<usize, E> = HashMap::with_capacity(step.t);
 
             for (a, v) in &pins {
                 eq_terms.push((g_pow, a.as_slice()));
@@ -588,7 +628,7 @@ pub fn open<H: HashBackend>(
             }
             for (q_pos, &idx) in query_indices.iter().enumerate() {
                 let u_val = folded_vals[q_pos];
-                *pow_accum.entry(idx).or_insert(K::ZERO) += g_pow;
+                *pow_accum.entry(idx).or_insert(E::ZERO) += g_pow;
                 w_run += g_pow * u_val;
                 g_pow *= gamma;
             }
@@ -597,7 +637,7 @@ pub fn open<H: HashBackend>(
                 add_scaled_eqs(&mut w_vec, &eq_terms);
             }
             if !pow_accum.is_empty() {
-                let pow_terms: Vec<(K, F)> = pow_accum
+                let pow_terms: Vec<(E, F)> = pow_accum
                     .into_iter()
                     .map(|(idx, coeff)| (coeff, omega_n.pow(idx as u64)))
                     .collect();
@@ -607,7 +647,7 @@ pub fn open<H: HashBackend>(
             pins = new_points.into_iter().zip(new_evals).collect();
             folds_ms += t_batch.elapsed().as_secs_f64() * 1000.0;
         } else {
-            // Direct terminal sub-IOR (IOR_term): send explicit terminal vector g in K^{2^{z_f}}
+            // Direct terminal sub-IOR (IOR_term): send explicit terminal vector g in E^{2^{z_f}}
             // BEFORE terminal shift queries; verifier checks all MLE/Horner/deferred equations directly
             // with zero terminal sumcheck messages, zero terminal batching, and zero 2/Q error terms.
             let terminal_g = cur_m_slice.to_vec();
@@ -642,7 +682,7 @@ pub fn open<H: HashBackend>(
             let final_ts = transcript.state();
             let reencoding_ms = reencoding_ntt_ms + reencoding_merkle_ms + reencoding_eval_ms;
             let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
-            let commit_bytes = Commitment::expected_bytes(plan);
+            let commit_bytes = Commitment::<E>::expected_bytes_ext(plan);
             let metrics = OpenMetrics {
                 folds_ms,
                 sumcheck_ms,
@@ -668,13 +708,13 @@ pub fn open<H: HashBackend>(
     unreachable!("plan.steps is non-empty")
 }
 
-fn extract_opening_only<H: HashBackend>(
-    cur_table: &OwnedTable<H>,
+fn extract_opening_only<H: HashBackend, E: ExtField>(
+    cur_table: &OwnedTable<H, E>,
     table0: &[F],
     tree0: &MerkleTree<H>,
     width: usize,
     query_indices: &[usize],
-) -> BlockOpening {
+) -> BlockOpening<E> {
     let mut unique = query_indices.to_vec();
     unique.sort_unstable();
     unique.dedup();
@@ -689,7 +729,7 @@ fn extract_opening_only<H: HashBackend>(
             BlockOpening::Base { columns, siblings }
         }
         OwnedTable::OwnedExt { table, tree } => {
-            let columns: Vec<Vec<K>> = unique
+            let columns: Vec<Vec<E>> = unique
                 .iter()
                 .map(|&idx| table[idx * width..(idx + 1) * width].to_vec())
                 .collect();
@@ -699,14 +739,14 @@ fn extract_opening_only<H: HashBackend>(
     }
 }
 
-fn extract_opening_and_fold<H: HashBackend>(
-    cur_table: &OwnedTable<H>,
+fn extract_opening_and_fold<H: HashBackend, E: ExtField>(
+    cur_table: &OwnedTable<H, E>,
     table0: &[F],
     tree0: &MerkleTree<H>,
     width: usize,
-    block_rs: &[K],
+    block_rs: &[E],
     query_indices: &[usize],
-) -> (BlockOpening, Vec<K>) {
+) -> (BlockOpening<E>, Vec<E>) {
     let mut unique = query_indices.to_vec();
     unique.sort_unstable();
     unique.dedup();
@@ -719,11 +759,11 @@ fn extract_opening_and_fold<H: HashBackend>(
                 .map(|&idx| table0[idx * width..(idx + 1) * width].to_vec())
                 .collect();
             let siblings = tree0.open_siblings_f(table0, width, &unique);
-            let unique_folded: Vec<K> = columns
+            let unique_folded: Vec<E> = columns
                 .iter()
                 .map(|col| dot_col_f(col, &rs_weights))
                 .collect();
-            let folded_vals: Vec<K> = query_indices
+            let folded_vals: Vec<E> = query_indices
                 .iter()
                 .map(|&idx| {
                     let pos = unique.binary_search(&idx).unwrap();
@@ -733,16 +773,16 @@ fn extract_opening_and_fold<H: HashBackend>(
             (BlockOpening::Base { columns, siblings }, folded_vals)
         }
         OwnedTable::OwnedExt { table, tree } => {
-            let columns: Vec<Vec<K>> = unique
+            let columns: Vec<Vec<E>> = unique
                 .iter()
                 .map(|&idx| table[idx * width..(idx + 1) * width].to_vec())
                 .collect();
             let siblings = tree.open_siblings_k(table, width, &unique);
-            let unique_folded: Vec<K> = columns
+            let unique_folded: Vec<E> = columns
                 .iter()
                 .map(|col| dot_col_k(col, &rs_weights))
                 .collect();
-            let folded_vals: Vec<K> = query_indices
+            let folded_vals: Vec<E> = query_indices
                 .iter()
                 .map(|&idx| {
                     let pos = unique.binary_search(&idx).unwrap();
@@ -789,15 +829,15 @@ impl<'a> ByteReader<'a> {
         Ok(F::from_le_slice(s)?)
     }
 
-    fn read_k(&mut self) -> Result<K, PcsError> {
-        let s = self.read_slice(K::BYTES)?;
-        Ok(K::from_le_slice(s)?)
+    fn read_k<E: ExtField>(&mut self) -> Result<E, PcsError> {
+        let s = self.read_slice(E::BYTES)?;
+        Ok(E::from_le_slice(s)?)
     }
 
-    fn read_k_vec(&mut self, count: usize) -> Result<Vec<K>, PcsError> {
+    fn read_k_vec<E: ExtField>(&mut self, count: usize) -> Result<Vec<E>, PcsError> {
         let mut v = Vec::with_capacity(count);
         for _ in 0..count {
-            v.push(self.read_k()?);
+            v.push(self.read_k::<E>()?);
         }
         Ok(v)
     }
@@ -807,29 +847,27 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-struct RecordedFold {
-    h0: K,
-    h2: K,
-    slopes: Vec<K>,
-    fresh_points: Vec<Vec<K>>,
-    fresh_pairs: Vec<(K, K)>,
-    beta: K,
-    gamma_fresh: Option<K>,
+struct RecordedFold<E: ExtField> {
+    h0: E,
+    h2: E,
+    slopes: Vec<E>,
+    fresh_points: Vec<Vec<E>>,
+    fresh_pairs: Vec<(E, E)>,
+    beta: E,
+    gamma_fresh: Option<E>,
 }
 
-struct RecordedBlock {
+struct RecordedBlock<E: ExtField> {
     root: Digest,
-    init_points: Vec<Vec<K>>,
-    init_evals: Vec<K>,
-    folds: Vec<RecordedFold>,
+    init_points: Vec<Vec<E>>,
+    init_evals: Vec<E>,
+    folds: Vec<RecordedFold<E>>,
     query_indices: Vec<usize>,
     unique_leaves: Vec<usize>,
-    gamma_shift: Option<K>,
+    gamma_shift: Option<E>,
 }
 
-/// Verify(plan, cm_bytes, z, y, proof_bytes) with full canonical proof parsing, predecessor-linked
-/// Fiat-Shamir replay, deduplicated Merkle verification, and direct terminal verification of all
-/// retained OOD MLEs, final shift Horner equations, and deferred running constraint against explicit g.
+/// Verify(plan, cm_bytes, z, y, proof_bytes) over the default quadratic extension K = K2.
 pub fn verify_bytes<H: HashBackend>(
     plan: &Plan,
     cm_bytes: &[u8],
@@ -838,9 +876,25 @@ pub fn verify_bytes<H: HashBackend>(
     proof_bytes: &[u8],
     parallel: bool,
 ) -> Result<VerifyMetrics, PcsError> {
+    verify_bytes_ext::<H, K>(plan, cm_bytes, z, y, proof_bytes, parallel)
+}
+
+/// Verify(plan, cm_bytes, z, y, proof_bytes) over any static-dispatch extension field E (K2 or K3)
+/// with full canonical proof parsing, predecessor-linked Fiat-Shamir replay, deduplicated Merkle
+/// verification, and direct terminal verification of all retained OOD MLEs, final shift Horner
+/// equations, and deferred running constraint against explicit g.
+pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
+    plan: &Plan,
+    cm_bytes: &[u8],
+    z: &[E],
+    y: E,
+    proof_bytes: &[u8],
+    parallel: bool,
+) -> Result<VerifyMetrics, PcsError> {
     let t_total = Instant::now();
     verify_field_parameters()?;
     plan.validate()?;
+    check_plan_ext::<E>(plan)?;
     if z.len() != plan.d {
         return Err(PcsError::InvalidStatementLength {
             expected: plan.d,
@@ -851,7 +905,7 @@ pub fn verify_bytes<H: HashBackend>(
     // Phase 1: Parse commitment + explicit transcript messages, replay FS predecessor chain,
     // and parse deferred Merkle multiproof sections with exact length check.
     let t_parse = Instant::now();
-    let cm = Commitment::from_bytes(plan, cm_bytes)?;
+    let cm = Commitment::<E>::from_bytes(plan, cm_bytes)?;
     let params_hash = compute_params_hash::<H>(plan);
     let params_id = params_id_from_hash(&params_hash);
     let mut reader = ByteReader::new(proof_bytes);
@@ -859,7 +913,7 @@ pub fn verify_bytes<H: HashBackend>(
     let step0 = &plan.steps[0];
     let mut transcript = Transcript::<H>::new(params_hash);
     transcript.absorb_root(&cm.root);
-    let init_points0 = transcript.sample_power_group_points(
+    let init_points0: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,
         step0.h,
         step0.d,
@@ -880,23 +934,23 @@ pub fn verify_bytes<H: HashBackend>(
     let mut cur_init_points = init_points0;
     let mut cur_init_evals = cm.evals;
 
-    let mut terminal_g = Vec::new();
+    let mut terminal_g: Vec<E> = Vec::new();
 
     for (blk_idx, step) in plan.steps.iter().enumerate() {
         let mut recorded_folds = Vec::with_capacity(step.b);
 
         for fold_idx in 0..step.b {
             let cur_d = step.d - fold_idx;
-            let h0 = reader.read_k()?;
-            let h2 = reader.read_k()?;
-            let slopes = reader.read_k_vec(step.h)?;
+            let h0: E = reader.read_k()?;
+            let h2: E = reader.read_k()?;
+            let slopes: Vec<E> = reader.read_k_vec(step.h)?;
 
             transcript.absorb_quad(h0, h2);
             transcript.absorb_k_slice(MsgTag::Slopes, &slopes);
 
             let (fresh_points, fresh_pairs) = if step.kind.has_fresh_evals() {
-                let ng = fresh_groups_for_dim(&plan.mode, step, cur_d - 1)?;
-                let q_pts = transcript.sample_power_group_points(
+                let ng = plan.fresh_groups_for_dim(step, cur_d - 1)?;
+                let q_pts: Vec<Vec<E>> = transcript.sample_power_group_points(
                     StepTag::FoldFreshPoints,
                     step.c,
                     cur_d - 1,
@@ -904,8 +958,8 @@ pub fn verify_bytes<H: HashBackend>(
                 )?;
                 let mut pairs = Vec::with_capacity(step.c);
                 for _ in 0..step.c {
-                    let p0 = reader.read_k()?;
-                    let p1 = reader.read_k()?;
+                    let p0: E = reader.read_k()?;
+                    let p1: E = reader.read_k()?;
                     pairs.push((p0, p1));
                 }
                 transcript.absorb_fresh_pairs(&pairs);
@@ -914,11 +968,11 @@ pub fn verify_bytes<H: HashBackend>(
                 (Vec::new(), Vec::new())
             };
 
-            let beta = transcript.sample_k(StepTag::FoldChallenge);
+            let beta: E = transcript.sample_k(StepTag::FoldChallenge);
             all_challenges.push(beta);
 
             let gamma_fresh = if step.kind.has_fresh_evals() {
-                Some(transcript.sample_k(StepTag::FoldFreshBatch))
+                Some(transcript.sample_k::<E>(StepTag::FoldFreshBatch))
             } else {
                 None
             };
@@ -939,13 +993,13 @@ pub fn verify_bytes<H: HashBackend>(
             let next_step = &plan.steps[blk_idx + 1];
             let next_root = reader.read_digest()?;
             transcript.absorb_root(&next_root);
-            let next_points = transcript.sample_power_group_points(
+            let next_points: Vec<Vec<E>> = transcript.sample_power_group_points(
                 StepTag::ShiftSeed,
                 next_step.h,
                 next_step.d,
                 next_step.groups,
             )?;
-            let next_evals = reader.read_k_vec(next_step.h)?;
+            let next_evals: Vec<E> = reader.read_k_vec(next_step.h)?;
             transcript.absorb_k_slice(MsgTag::EvalVec, &next_evals);
 
             let query_indices =
@@ -954,7 +1008,7 @@ pub fn verify_bytes<H: HashBackend>(
             unique_leaves.sort_unstable();
             unique_leaves.dedup();
 
-            let gamma_shift = transcript.sample_k(StepTag::ShiftBatch);
+            let gamma_shift: E = transcript.sample_k(StepTag::ShiftBatch);
 
             recorded_blocks.push(RecordedBlock {
                 root: cur_root,
@@ -994,7 +1048,7 @@ pub fn verify_bytes<H: HashBackend>(
     }
 
     // Parse deferred Merkle multiproofs using exact derived leaf and sibling counts.
-    let mut parsed_openings = Vec::with_capacity(num_blocks);
+    let mut parsed_openings: Vec<BlockOpening<E>> = Vec::with_capacity(num_blocks);
     let mut unique_leaves_per_block = Vec::with_capacity(num_blocks);
     let mut siblings_per_block = Vec::with_capacity(num_blocks);
     for (blk_idx, (step, rblk)) in plan.steps.iter().zip(recorded_blocks.iter()).enumerate() {
@@ -1059,7 +1113,7 @@ pub fn verify_bytes<H: HashBackend>(
                 block: blk_idx,
                 reason,
             }),
-            BlockOpening::Ext { columns, siblings } => verify_multiproof_k::<H>(
+            BlockOpening::Ext { columns, siblings } => verify_multiproof_k::<H, E>(
                 blk_idx as u8,
                 step.log_n(),
                 params_id,
@@ -1095,11 +1149,11 @@ pub fn verify_bytes<H: HashBackend>(
     // Phase 3: Domain operations — fold verified columns, replay w_run & pins,
     // and directly verify all terminal MLE, Horner, and deferred equations against explicit g.
     let t_dom = Instant::now();
-    let mut block_folded_queries: Vec<Vec<K>> = Vec::with_capacity(num_blocks);
+    let mut block_folded_queries: Vec<Vec<E>> = Vec::with_capacity(num_blocks);
     for (blk_idx, rblk) in recorded_blocks.iter().enumerate() {
-        let rs: Vec<K> = rblk.folds.iter().map(|f| f.beta).collect();
+        let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
         let rs_weights = eq_table(&rs);
-        let unique_folded: Vec<K> = match &parsed_openings[blk_idx] {
+        let unique_folded: Vec<E> = match &parsed_openings[blk_idx] {
             BlockOpening::Base { columns, .. } => columns
                 .iter()
                 .map(|col| dot_col_f(col, &rs_weights))
@@ -1109,7 +1163,7 @@ pub fn verify_bytes<H: HashBackend>(
                 .map(|col| dot_col_k(col, &rs_weights))
                 .collect(),
         };
-        let vals: Vec<K> = rblk
+        let vals: Vec<E> = rblk
             .query_indices
             .iter()
             .map(|&idx| {
@@ -1121,14 +1175,14 @@ pub fn verify_bytes<H: HashBackend>(
     }
 
     let mut w_run = y;
-    let mut terms: Vec<DeferredTerm> = Vec::with_capacity(512);
+    let mut terms: Vec<DeferredTerm<E>> = Vec::with_capacity(512);
     terms.push(DeferredTerm {
-        coeff: K::ONE,
+        coeff: E::ONE,
         start_chal: 0,
         kind: DeferredKind::Eq(z.to_vec()),
     });
 
-    let mut pins: Vec<(Vec<K>, K)> = Vec::with_capacity(step0.h);
+    let mut pins: Vec<(Vec<E>, E)> = Vec::with_capacity(step0.h);
     for i in 0..step0.h {
         pins.push((
             recorded_blocks[0].init_points[i].clone(),
@@ -1153,7 +1207,7 @@ pub fn verify_bytes<H: HashBackend>(
                 let mut g_pow = gamma;
                 for m_idx in 0..step.c {
                     let (p0, p1) = rf.fresh_pairs[m_idx];
-                    let y_m = K::lerp(p0, p1, rf.beta);
+                    let y_m = E::lerp(p0, p1, rf.beta);
                     terms.push(DeferredTerm {
                         coeff: g_pow,
                         start_chal: chal_offset,
@@ -1199,7 +1253,7 @@ pub fn verify_bytes<H: HashBackend>(
                 .zip(next_rblk.init_evals.iter().copied())
                 .collect();
         } else {
-            // Direct terminal check against explicit g in K^{2^{z_f}}:
+            // Direct terminal check against explicit g in E^{2^{z_f}}:
             // 1. All retained OOD evaluations g~(a_i) == v_i
             let mut eq_idx = 0usize;
             for (a, v) in &pins {

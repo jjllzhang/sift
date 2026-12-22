@@ -1,4 +1,4 @@
-use crate::field::{EXT_DEGREE, F, GOLDILOCKS_P, K};
+use crate::field::{ExtField, F, GOLDILOCKS_P, K3};
 use crate::hash::{Digest, HashBackend, TAG_FS_CHALLENGE, TAG_FS_LINK, TAG_FS_REQUEST};
 use crate::plan::{PlanError, balanced_group_sizes};
 use num_bigint::BigUint;
@@ -127,38 +127,39 @@ impl<H: HashBackend> Transcript<H> {
         self.absorb_raw(MsgTag::Root, root);
     }
 
-    pub fn absorb_k(&mut self, tag: MsgTag, v: K) {
-        let bytes = v.to_le_bytes();
-        self.absorb_raw(tag, &bytes);
+    pub fn absorb_k<E: ExtField>(&mut self, tag: MsgTag, v: E) {
+        let mut buf = [0u8; K3::BYTES];
+        v.write_le(&mut buf[..E::BYTES]);
+        self.absorb_raw(tag, &buf[..E::BYTES]);
     }
 
-    pub fn absorb_k_slice(&mut self, tag: MsgTag, vals: &[K]) {
-        let byte_len = vals.len() * K::BYTES;
+    pub fn absorb_k_slice<E: ExtField>(&mut self, tag: MsgTag, vals: &[E]) {
+        let byte_len = vals.len() * E::BYTES;
         self.pending_msgs.push(tag as u8);
         self.pending_msgs
             .extend_from_slice(&(byte_len as u64).to_le_bytes());
         self.pending_msgs.reserve(byte_len);
-        for v in vals {
-            self.pending_msgs.extend_from_slice(&v.to_le_bytes());
+        for &v in vals {
+            v.extend_le(&mut self.pending_msgs);
         }
     }
 
-    pub fn absorb_quad(&mut self, h0: K, h2: K) {
-        let mut buf = [0u8; 2 * K::BYTES];
-        buf[0..K::BYTES].copy_from_slice(&h0.to_le_bytes());
-        buf[K::BYTES..2 * K::BYTES].copy_from_slice(&h2.to_le_bytes());
-        self.absorb_raw(MsgTag::SumcheckQuad, &buf);
+    pub fn absorb_quad<E: ExtField>(&mut self, h0: E, h2: E) {
+        let mut buf = [0u8; 2 * K3::BYTES];
+        h0.write_le(&mut buf[0..E::BYTES]);
+        h2.write_le(&mut buf[E::BYTES..2 * E::BYTES]);
+        self.absorb_raw(MsgTag::SumcheckQuad, &buf[..2 * E::BYTES]);
     }
 
-    pub fn absorb_fresh_pairs(&mut self, pairs: &[(K, K)]) {
-        let byte_len = pairs.len() * 2 * K::BYTES;
+    pub fn absorb_fresh_pairs<E: ExtField>(&mut self, pairs: &[(E, E)]) {
+        let byte_len = pairs.len() * 2 * E::BYTES;
         self.pending_msgs.push(MsgTag::FreshPairs as u8);
         self.pending_msgs
             .extend_from_slice(&(byte_len as u64).to_le_bytes());
         self.pending_msgs.reserve(byte_len);
         for &(p0, p1) in pairs {
-            self.pending_msgs.extend_from_slice(&p0.to_le_bytes());
-            self.pending_msgs.extend_from_slice(&p1.to_le_bytes());
+            p0.extend_le(&mut self.pending_msgs);
+            p1.extend_le(&mut self.pending_msgs);
         }
     }
 
@@ -207,14 +208,14 @@ impl<H: HashBackend> Transcript<H> {
         out
     }
 
-    /// Sample `count` uniform elements of K in a single logical FS request over the space of size
-    /// s = Q^count = p^(2*count), reducing a uniform (ceil(log2 s) + 64)-bit string modulo s.
-    pub fn sample_k_vec(&mut self, step_tag: StepTag, count: usize) -> Vec<K> {
+    /// Sample `count` uniform elements of E in a single logical FS request over the space of size
+    /// s = Q^count = p^(E::DEGREE * count), reducing a uniform (ceil(log2 s) + 64)-bit string modulo s.
+    pub fn sample_k_vec<E: ExtField>(&mut self, step_tag: StepTag, count: usize) -> Vec<E> {
         assert!(count > 0, "sample_k_vec requires count >= 1");
-        let base_count = EXT_DEGREE * count;
+        let base_count = E::DEGREE * count;
         let mut pow_cache: Vec<(usize, BigUint)> = Vec::new();
         let modulus = cached_p_pow(base_count, &mut pow_cache);
-        // p is odd so p^(2*count) is never a power of 2; ceil(log2(s)) == s.bits().
+        // p is odd so p^(DEGREE * count) is never a power of 2; ceil(log2(s)) == s.bits().
         let ceil_log2_s = modulus.bits() as usize;
         let total_bits = ceil_log2_s + SLACK_BITS;
         let num_bytes = (total_bits + 7) / 8;
@@ -235,28 +236,28 @@ impl<H: HashBackend> Transcript<H> {
 
         self.field_draws_compressed += count as u64;
         let mut out = Vec::with_capacity(count);
-        for chunk in base_digits.chunks_exact(EXT_DEGREE) {
-            out.push(K::new(chunk[0], chunk[1]));
+        for chunk in base_digits.chunks_exact(E::DEGREE) {
+            out.push(E::from_base_limbs(chunk));
         }
         out
     }
 
-    /// Sample a single uniform element of K in one logical FS request.
-    pub fn sample_k(&mut self, step_tag: StepTag) -> K {
+    /// Sample a single uniform element of E in one logical FS request.
+    pub fn sample_k<E: ExtField>(&mut self, step_tag: StepTag) -> E {
         self.sample_k_vec(step_tag, 1)[0]
     }
 
-    /// Sample `num_points` evaluation points in K^dim using balanced compressed power-groups:
+    /// Sample `num_points` evaluation points in E^dim using balanced compressed power-groups:
     /// all `num_points * groups` seeds are drawn in one logical FS request.
-    pub fn sample_power_group_points(
+    pub fn sample_power_group_points<E: ExtField>(
         &mut self,
         step_tag: StepTag,
         num_points: usize,
         dim: usize,
         groups: usize,
-    ) -> Result<Vec<Vec<K>>, PlanError> {
+    ) -> Result<Vec<Vec<E>>, PlanError> {
         let group_sizes = balanced_group_sizes(dim, groups)?;
-        let seeds = self.sample_k_vec(step_tag, num_points * groups);
+        let seeds: Vec<E> = self.sample_k_vec(step_tag, num_points * groups);
         let mut points = Vec::with_capacity(num_points);
         for p in 0..num_points {
             let mut pt = Vec::with_capacity(dim);
@@ -361,23 +362,23 @@ fn extract_base_p(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::Sha3Backend;
+    use crate::field::{K2, K3};
+    use crate::hash::{Blake3Backend, Sha3Backend};
 
-    #[test]
-    fn sample_k_vec_matches_exact_biguint_base_p() {
-        let mut t1 = Transcript::<Sha3Backend>::new([7u8; 32]);
-        let mut t2 = Transcript::<Sha3Backend>::new([7u8; 32]);
-        let ks = t1.sample_k_vec(StepTag::CommitSeed, 17);
-        assert_eq!(ks.len(), 17);
+    fn check_sample_k_vec_exact<H: HashBackend, E: ExtField>(count: usize) {
+        let mut t1 = Transcript::<H>::new([7u8; 32]);
+        let mut t2 = Transcript::<H>::new([7u8; 32]);
+        let ks: Vec<E> = t1.sample_k_vec(StepTag::CommitSeed, count);
+        assert_eq!(ks.len(), count);
 
-        // Reconstruct BigUint from base-p digits and verify it matches squeezed bytes mod p^34.
-        let modulus = BigUint::from(GOLDILOCKS_P).pow(34);
+        let modulus = BigUint::from(GOLDILOCKS_P).pow((E::DEGREE * count) as u32);
         let total_bits = modulus.bits() as usize + SLACK_BITS;
         let num_bytes = (total_bits + 7) / 8;
         let mut raw = t2.squeeze_request(StepTag::CommitSeed, num_bytes);
         let rem_bits = total_bits % 8;
         if rem_bits != 0 {
-            raw[num_bytes - 1] &= (1u8 << rem_bits) - 1;
+            let mask = (1u8 << rem_bits) - 1;
+            raw[num_bytes - 1] &= mask;
         }
         let expected = BigUint::from_bytes_le(&raw) % &modulus;
 
@@ -385,7 +386,7 @@ mod tests {
         let mut recon = BigUint::from(0u32);
         let mut pow = BigUint::from(1u32);
         for k in &ks {
-            for limb in k.coeffs() {
+            for &limb in k.as_base_limbs() {
                 recon += &pow * BigUint::from(limb.as_u64());
                 pow *= &p_big;
             }
@@ -396,17 +397,41 @@ mod tests {
     }
 
     #[test]
+    fn sample_k_vec_matches_exact_biguint_base_p() {
+        check_sample_k_vec_exact::<Sha3Backend, K2>(17);
+        check_sample_k_vec_exact::<Blake3Backend, K2>(17);
+        check_sample_k_vec_exact::<Sha3Backend, K3>(17);
+        check_sample_k_vec_exact::<Blake3Backend, K3>(17);
+    }
+
+    #[test]
     fn power_group_squaring_structure() {
-        let mut t = Transcript::<Sha3Backend>::new([3u8; 32]);
-        let pts = t
+        let mut t2 = Transcript::<Sha3Backend>::new([3u8; 32]);
+        let pts2: Vec<Vec<K2>> = t2
             .sample_power_group_points(StepTag::CommitSeed, 3, 24, 5)
             .unwrap();
-        assert_eq!(pts.len(), 3);
-        // Group sizes for dim=24, groups=5 are [5, 5, 5, 5, 4].
-        for pt in &pts {
+        assert_eq!(pts2.len(), 3);
+        for pt in &pts2 {
             assert_eq!(pt.len(), 24);
             let mut idx = 0;
             for &g_len in &[5usize, 5, 5, 5, 4] {
+                for j in 1..g_len {
+                    assert_eq!(pt[idx + j], pt[idx + j - 1].square());
+                }
+                idx += g_len;
+            }
+        }
+
+        let mut t3 = Transcript::<Blake3Backend>::new([5u8; 32]);
+        let pts3: Vec<Vec<K3>> = t3
+            .sample_power_group_points(StepTag::CommitSeed, 4, 22, 18)
+            .unwrap();
+        assert_eq!(pts3.len(), 4);
+        let expected_sizes = balanced_group_sizes(22, 18).unwrap();
+        for pt in &pts3 {
+            assert_eq!(pt.len(), 22);
+            let mut idx = 0;
+            for &g_len in &expected_sizes {
                 for j in 1..g_len {
                     assert_eq!(pt[idx + j], pt[idx + j - 1].square());
                 }
@@ -418,10 +443,10 @@ mod tests {
     #[test]
     fn dyadic_indices_in_range() {
         let mut t = Transcript::<Sha3Backend>::new([9u8; 32]);
-        let idxs = t.sample_dyadic_indices(StepTag::ShiftQueries, 21, 156);
+        let idxs = t.sample_dyadic_indices(StepTag::ShiftQueries, 28, 156);
         assert_eq!(idxs.len(), 156);
         for &idx in &idxs {
-            assert!(idx < (1 << 21));
+            assert!(idx < (1 << 28));
         }
     }
 }
