@@ -1,8 +1,9 @@
-use crate::field::{ExtField, F, K3};
+use crate::algebra::field::{ExtField, F, K3};
 use crate::hash::{
     Digest, HashBackend, MERKLE_HEADER_BYTES, MERKLE_KIND_INTERNAL, MERKLE_KIND_LEAF_F,
     MERKLE_KIND_LEAF_K, TAG_MERKLE_INTERNAL, TAG_MERKLE_LEAF, encode_merkle_header,
 };
+#[cfg(feature = "parallel")]
 use rayon::prelude::*;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
@@ -20,7 +21,7 @@ pub fn hash_leaf_f<H: HashBackend>(
     params_id: [u8; 8],
     col: &[F],
 ) -> Digest {
-    debug_assert!(leaf_addr <= u32::MAX as usize);
+    debug_assert!(u32::try_from(leaf_addr).is_ok());
     let hdr = encode_merkle_header(
         TAG_MERKLE_LEAF,
         tree_index,
@@ -64,7 +65,7 @@ pub fn hash_leaf_k<H: HashBackend, E: ExtField>(
     params_id: [u8; 8],
     col: &[E],
 ) -> Digest {
-    debug_assert!(leaf_addr <= u32::MAX as usize);
+    debug_assert!(u32::try_from(leaf_addr).is_ok());
     let hdr = encode_merkle_header(
         TAG_MERKLE_LEAF,
         tree_index,
@@ -128,7 +129,7 @@ pub(crate) fn hash_leaf_k_in_buf<H: HashBackend, E: ExtField>(
     leaf_addr: usize,
     col: &[E],
 ) -> Digest {
-    debug_assert!(leaf_addr <= u32::MAX as usize);
+    debug_assert!(u32::try_from(leaf_addr).is_ok());
     debug_assert_eq!(buf.len(), MERKLE_HEADER_BYTES + col.len() * E::BYTES);
     buf[4..8].copy_from_slice(&(leaf_addr as u32).to_le_bytes());
     for (i, &v) in col.iter().enumerate() {
@@ -166,7 +167,7 @@ pub(crate) fn hash_internal_in_buf<H: HashBackend>(
     left: &Digest,
     right: &Digest,
 ) -> Digest {
-    debug_assert!(node_addr <= u32::MAX as usize);
+    debug_assert!(u32::try_from(node_addr).is_ok());
     buf[4..8].copy_from_slice(&(node_addr as u32).to_le_bytes());
     buf[MERKLE_HEADER_BYTES..MERKLE_HEADER_BYTES + 32].copy_from_slice(left);
     buf[MERKLE_HEADER_BYTES + 32..MERKLE_HEADER_BYTES + 64].copy_from_slice(right);
@@ -183,7 +184,7 @@ pub fn hash_internal<H: HashBackend>(
     left: &Digest,
     right: &Digest,
 ) -> Digest {
-    debug_assert!(node_addr <= u32::MAX as usize);
+    debug_assert!(u32::try_from(node_addr).is_ok());
     let hdr = encode_merkle_header(
         TAG_MERKLE_INTERNAL,
         tree_index,
@@ -241,16 +242,20 @@ impl<H: HashBackend> MerkleTree<H> {
             let uninit = &mut nodes.spare_capacity_mut()[..n];
             uninit[0].write([0u8; 32]);
             // Build height 1 directly from sibling leaf pairs in `table`.
+            let build_h1 = |(i, slot): (usize, &mut MaybeUninit<Digest>)| {
+                let left_leaf = &table[(2 * i) * width..(2 * i + 1) * width];
+                let right_leaf = &table[(2 * i + 1) * width..(2 * i + 2) * width];
+                let hl = hash_leaf_f::<H>(tree_index, 2 * i, params_id, left_leaf);
+                let hr = hash_leaf_f::<H>(tree_index, 2 * i + 1, params_id, right_leaf);
+                slot.write(hash_internal::<H>(tree_index, 1, i, params_id, &hl, &hr));
+            };
+            #[cfg(feature = "parallel")]
             uninit[half..n]
                 .par_iter_mut()
                 .enumerate()
-                .for_each(|(i, slot)| {
-                    let left_leaf = &table[(2 * i) * width..(2 * i + 1) * width];
-                    let right_leaf = &table[(2 * i + 1) * width..(2 * i + 2) * width];
-                    let hl = hash_leaf_f::<H>(tree_index, 2 * i, params_id, left_leaf);
-                    let hr = hash_leaf_f::<H>(tree_index, 2 * i + 1, params_id, right_leaf);
-                    slot.write(hash_internal::<H>(tree_index, 1, i, params_id, &hl, &hr));
-                });
+                .for_each(build_h1);
+            #[cfg(not(feature = "parallel"))]
+            uninit[half..n].iter_mut().enumerate().for_each(build_h1);
 
             // SAFETY: `uninit[half..n]` (height 1) has just been fully initialized above.
             unsafe {
@@ -305,16 +310,20 @@ impl<H: HashBackend> MerkleTree<H> {
         {
             let uninit = &mut nodes.spare_capacity_mut()[..n];
             uninit[0].write([0u8; 32]);
+            let build_h1 = |(i, slot): (usize, &mut MaybeUninit<Digest>)| {
+                let left_leaf = &table[(2 * i) * width..(2 * i + 1) * width];
+                let right_leaf = &table[(2 * i + 1) * width..(2 * i + 2) * width];
+                let hl = hash_leaf_k::<H, E>(tree_index, 2 * i, params_id, left_leaf);
+                let hr = hash_leaf_k::<H, E>(tree_index, 2 * i + 1, params_id, right_leaf);
+                slot.write(hash_internal::<H>(tree_index, 1, i, params_id, &hl, &hr));
+            };
+            #[cfg(feature = "parallel")]
             uninit[half..n]
                 .par_iter_mut()
                 .enumerate()
-                .for_each(|(i, slot)| {
-                    let left_leaf = &table[(2 * i) * width..(2 * i + 1) * width];
-                    let right_leaf = &table[(2 * i + 1) * width..(2 * i + 2) * width];
-                    let hl = hash_leaf_k::<H, E>(tree_index, 2 * i, params_id, left_leaf);
-                    let hr = hash_leaf_k::<H, E>(tree_index, 2 * i + 1, params_id, right_leaf);
-                    slot.write(hash_internal::<H>(tree_index, 1, i, params_id, &hl, &hr));
-                });
+                .for_each(build_h1);
+            #[cfg(not(feature = "parallel"))]
+            uninit[half..n].iter_mut().enumerate().for_each(build_h1);
 
             // SAFETY: `uninit[half..n]` (height 1) has just been fully initialized above.
             unsafe {
@@ -355,6 +364,7 @@ impl<H: HashBackend> MerkleTree<H> {
             let (low, high) = nodes.split_at_mut(level_size * 2);
             let parents = &mut low[level_size..level_size * 2];
             let children = &high[0..level_size * 2];
+            #[cfg(feature = "parallel")]
             if level_size >= 256 {
                 parents.par_iter_mut().enumerate().for_each(|(i, slot)| {
                     // SAFETY: `children` corresponds to height `h - 1`, which was completely
@@ -365,15 +375,15 @@ impl<H: HashBackend> MerkleTree<H> {
                         tree_index, h as u8, i, params_id, left, right,
                     ));
                 });
-            } else {
-                for (i, slot) in parents.iter_mut().enumerate() {
-                    // SAFETY: `children` corresponds to height `h - 1`, which is fully initialized.
-                    let left = unsafe { children[2 * i].assume_init_ref() };
-                    let right = unsafe { children[2 * i + 1].assume_init_ref() };
-                    slot.write(hash_internal::<H>(
-                        tree_index, h as u8, i, params_id, left, right,
-                    ));
-                }
+                continue;
+            }
+            for (i, slot) in parents.iter_mut().enumerate() {
+                // SAFETY: `children` corresponds to height `h - 1`, which is fully initialized.
+                let left = unsafe { children[2 * i].assume_init_ref() };
+                let right = unsafe { children[2 * i + 1].assume_init_ref() };
+                slot.write(hash_internal::<H>(
+                    tree_index, h as u8, i, params_id, left, right,
+                ));
             }
         }
     }
@@ -422,6 +432,7 @@ impl<H: HashBackend> MerkleTree<H> {
             // Pre-fault freshly allocated large height-1 buffers in contiguous per-thread regions
             // (1 store per 4 KiB OS page = 128 digests) so tiled strided flushes never contend on
             // the same OS page faults across NUMA nodes.
+            #[cfg(feature = "parallel")]
             if fresh_alloc && half >= 16384 {
                 uninit[half..n].par_chunks_mut(16384).for_each(|chunk| {
                     for page in chunk.chunks_mut(128) {
@@ -429,6 +440,8 @@ impl<H: HashBackend> MerkleTree<H> {
                     }
                 });
             }
+            #[cfg(not(feature = "parallel"))]
+            let _ = fresh_alloc;
             init_height1(&mut uninit[half..n]);
 
             let t_up = std::time::Instant::now();
@@ -620,7 +633,7 @@ pub enum MerkleLeafColumns<'a, E: ExtField> {
     FlatExt { data: &'a [E], width: usize },
 }
 
-impl<'a, E: ExtField> MerkleLeafColumns<'a, E> {
+impl<E: ExtField> MerkleLeafColumns<'_, E> {
     #[inline]
     fn len(self) -> usize {
         match self {
@@ -1122,11 +1135,14 @@ pub fn verify_multiproofs_batch<H: HashBackend, E: ExtField>(
         }
     };
 
+    #[cfg(feature = "parallel")]
     let outputs: Vec<SubtreeOutput> = if tasks.len() > 1 {
         tasks.par_iter().map(run_task).collect()
     } else {
         tasks.iter().map(run_task).collect()
     };
+    #[cfg(not(feature = "parallel"))]
+    let outputs: Vec<SubtreeOutput> = tasks.iter().map(run_task).collect();
 
     let internal_bytes = MERKLE_HEADER_BYTES + 64;
     let mut total = MerkleVerifyWork::default();
@@ -1192,7 +1208,7 @@ pub fn verify_multiproof_f<H: HashBackend>(
     siblings: &[Digest],
     parallel: bool,
 ) -> Result<MerkleVerifyWork, &'static str> {
-    let blk = MerkleBlockProof::<crate::field::K> {
+    let blk = MerkleBlockProof::<crate::algebra::field::K> {
         tree_index,
         log_n,
         expected_root,
@@ -1200,7 +1216,7 @@ pub fn verify_multiproof_f<H: HashBackend>(
         columns: MerkleLeafColumns::Base(columns),
         siblings,
     };
-    verify_multiproofs_batch::<H, crate::field::K>(params_id, &[blk], parallel)
+    verify_multiproofs_batch::<H, crate::algebra::field::K>(params_id, &[blk], parallel)
         .map_err(|(_, reason)| reason)
 }
 
@@ -1229,7 +1245,7 @@ pub fn verify_multiproof_k<H: HashBackend, E: ExtField>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::K3;
+    use crate::algebra::field::K3;
     use crate::hash::{Blake3Backend, Sha3Backend};
 
     fn test_backend<H: HashBackend>() {

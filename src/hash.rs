@@ -1,4 +1,4 @@
-use crate::plan::Plan;
+use crate::sift::params::Plan;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest as Sha3Digest, Sha3_256};
 
@@ -6,7 +6,7 @@ pub type Digest = [u8; 32];
 
 /// SHA3-256 Keccak-f[1600] absorption rate in bytes.
 pub const SHA3_RATE_BYTES: usize = 136;
-/// Canonical fixed-length Merkle node header size in bytes (matching repro/data/hashwork.py).
+/// Canonical fixed-length Merkle node header size in bytes.
 pub const MERKLE_HEADER_BYTES: usize = 16;
 
 // Strictly disjoint domain separation tags.
@@ -109,9 +109,9 @@ impl HashBackend for Blake3Backend {
     #[inline(always)]
     fn permutations_for_bytes(len: usize) -> u64 {
         // BLAKE3 compresses 64-byte blocks (with tree chaining above 1024B).
-        let blocks = ((len.max(1) + 63) / 64) as u64;
+        let blocks = len.max(1).div_ceil(64) as u64;
         if len > 1024 {
-            let chunks = ((len + 1023) / 1024) as u64;
+            let chunks = len.div_ceil(1024) as u64;
             blocks + (chunks - 1)
         } else {
             blocks

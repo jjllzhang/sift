@@ -1,6 +1,7 @@
-use crate::field::{EPSILON, ExtField, F, GOLDILOCKS_P, K3};
+use crate::algebra::field::{EPSILON, ExtField, F, GOLDILOCKS_P, K3};
 use crate::hash::{Digest, HashBackend, TAG_FS_CHALLENGE, TAG_FS_LINK, TAG_FS_REQUEST};
-use crate::plan::{PlanError, balanced_group_sizes};
+use crate::sift::params::{PlanError, balanced_group_sizes};
+use crate::utils::join;
 use num_bigint::BigUint;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -692,7 +693,7 @@ fn mul_u64_karatsuba(a: &[u64], b: &[u64], parallel: bool) -> Vec<u64> {
         (b, &[][..])
     };
     if b1.is_empty() {
-        let (z0, z1) = rayon::join(
+        let (z0, z1) = join(
             || mul_u64_karatsuba(a0, b0, true),
             || mul_u64_karatsuba(a1, b0, true),
         );
@@ -705,9 +706,9 @@ fn mul_u64_karatsuba(a: &[u64], b: &[u64], parallel: bool) -> Vec<u64> {
 
     let sa = add_u64(a0, a1);
     let sb = add_u64(b0, b1);
-    let ((z0, z2), mut z1) = rayon::join(
+    let ((z0, z2), mut z1) = join(
         || {
-            rayon::join(
+            join(
                 || mul_u64_karatsuba(a0, b0, true),
                 || mul_u64_karatsuba(a1, b1, true),
             )
@@ -783,10 +784,10 @@ fn rem_small_quotient_u64(val: &[u64], pow: &[u64]) -> Vec<u64> {
         // guarantees zero underflow and at most 2 cleanup subtractions.
         let q_safe = q_est.saturating_sub(2);
         if q_safe != 0 {
-            sub_mul_scalar_in_place(&mut rem[shift..shift + l + 1], pow, q_safe);
+            sub_mul_scalar_in_place(&mut rem[shift..=(shift + l)], pow, q_safe);
         }
         while rem[shift + l] > 0 || cmp_u64(&rem[shift..shift + l], pow) != Ordering::Less {
-            sub_assign_in_place(&mut rem[shift..shift + l + 1], pow);
+            sub_assign_in_place(&mut rem[shift..=(shift + l)], pow);
         }
     }
     trim_u64(&mut rem);
@@ -947,7 +948,7 @@ fn extract_base_p_u64(val: &[u64], out: &mut [F], parallel: bool) {
     let (hi, lo) = split.div_rem_u64(val, parallel);
     let (out_lo, out_hi) = out.split_at_mut(mid);
     if parallel && count >= 128 {
-        rayon::join(
+        join(
             || extract_base_p_u64(&lo, out_lo, true),
             || extract_base_p_u64(&hi, out_hi, true),
         );
@@ -960,7 +961,7 @@ fn extract_base_p_u64(val: &[u64], out: &mut [F], parallel: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::{K2, K3};
+    use crate::algebra::field::{K2, K3};
     use crate::hash::{Blake3Backend, Sha3Backend};
 
     fn check_sample_k_vec_exact<H: HashBackend, E: ExtField>(count: usize) {
