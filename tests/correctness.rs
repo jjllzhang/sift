@@ -281,12 +281,12 @@ fn rejects_terminal_sumcheck_and_mca_tail_plans() {
 }
 
 #[test]
-fn plans_json_all_108_exact_verification_and_core_six() {
+fn plans_json_all_240_exact_verification_and_all_configs() {
     let plans = load_all_plans(plans_json_path()).expect("load repro/data/plans.json");
     assert_eq!(
         plans.len(),
-        108,
-        "repro/data/plans.json must contain 108 feasible F_p2 RBRKS plans"
+        240,
+        "repro/data/plans.json must contain 240 feasible F_p2 RBRKS plans (m in {{18,20,22,24,26,28}}, R0 in {{1/2,1/4,1/8,1/16}})"
     );
 
     for (idx, p) in plans.iter().enumerate() {
@@ -328,7 +328,14 @@ fn plans_json_all_108_exact_verification_and_core_six() {
         );
     }
 
-    // Verify all 6 core + 12 optional configurations match exact analytic KiB and table footprints.
+    // Verify all 41 core + 39 optional configurations match exact analytic KiB and table footprints,
+    // covering 100% of weights=[0,0] plans in repro/data/plans.json.
+    let w0_count = plans.iter().filter(|p| p.weights == [0, 0]).count();
+    assert_eq!(
+        CORE_CONFIGS.len() + OPTIONAL_CONFIGS.len(),
+        w0_count,
+        "CORE_CONFIGS + OPTIONAL_CONFIGS must cover every weights=[0,0] plan"
+    );
     for spec in CORE_CONFIGS.iter().chain(OPTIONAL_CONFIGS.iter()) {
         let plan = select_plan(&plans, spec).expect("config must exist uniquely");
         assert_eq!(plan.tail, 0);
@@ -351,9 +358,21 @@ fn plans_json_all_108_exact_verification_and_core_six() {
                 assert_eq!(summary.analytic_init_table_bytes, 512 * 1024 * 1024);
                 assert_eq!(summary.analytic_peak_ext_table_bytes, 512 * 1024 * 1024);
             }
+            "m24_r8_s1_local" => {
+                assert_eq!(summary.analytic_init_table_bytes, 1024 * 1024 * 1024);
+                assert_eq!(summary.analytic_peak_ext_table_bytes, 1024 * 1024 * 1024);
+            }
             "m24_r16_s1_local" | "m24_r16_s0_local" => {
                 assert_eq!(summary.analytic_init_table_bytes, 2048 * 1024 * 1024);
                 assert_eq!(summary.analytic_peak_ext_table_bytes, 1024 * 1024 * 1024);
+            }
+            "m26_r8_s1_local" => {
+                assert_eq!(summary.analytic_init_table_bytes, 4096 * 1024 * 1024);
+                assert_eq!(summary.analytic_peak_ext_table_bytes, 1024 * 1024 * 1024);
+            }
+            "m28_r2_s1_local" => {
+                assert_eq!(summary.analytic_init_table_bytes, 4096 * 1024 * 1024);
+                assert_eq!(summary.analytic_peak_ext_table_bytes, 512 * 1024 * 1024);
             }
             _ => {}
         }
@@ -361,9 +380,18 @@ fn plans_json_all_108_exact_verification_and_core_six() {
 }
 
 #[test]
-fn standard_parameter_m20_end_to_end_completeness() {
+fn standard_parameter_m18_and_m20_end_to_end_completeness() {
     let plans = load_all_plans(plans_json_path()).unwrap();
-    for cfg_name in ["m20_r2_s1_local", "m20_r2_s1_johnson", "m20_r4_s1_local"] {
+    for cfg_name in [
+        "m18_r2_s1_local",
+        "m18_r8_s1_local",
+        "m18_r8_s1_johnson",
+        "m18_r16_s1_local",
+        "m20_r2_s1_local",
+        "m20_r2_s1_johnson",
+        "m20_r4_s1_local",
+        "m20_r8_s1_local",
+    ] {
         let spec = find_config_spec(cfg_name).unwrap();
         let plan = select_plan(&plans, spec).unwrap();
         let summary = plan.analytic_summary().unwrap();

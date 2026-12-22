@@ -1,7 +1,7 @@
 short 324 entries match
 half 84 entries match
 Passed 112 honest algebra checks over F_65537 with 3 blocks and direct terminal verification.
-108 plans passed; independent sibling expectations agree.
+240 plans passed; independent sibling expectations agree.
 Rate, finite, continuous (1e-4) 4997 6862 6885 triangles 67 multiplicity-cap pairs 160800
 Rate, finite, continuous (1e-4) 2497 4642 4675 triangles 37 multiplicity-cap pairs 160800
 Verified 48 higher-order profiles.

@@ -10,7 +10,7 @@ Run from this directory (`repro/`) with CPython 3.10 or newer (standard library 
 sh verify-all.sh
 ~~~
 
-The verification script checks both sets of finite-length local-intersection certificates (`data/short/` and `data/half/`), runs 112 toy-field direct-terminal algebra checks (`data/test185.py`), validates all 108 feasible RBRKS schedules and Merkle sibling expectations in `data/plans.json` (`data/check.py`), checks the first-order support inequalities (`bench/floor.py`) and 48 higher-order profiles (`bench/higher.py`), and asserts all 5 feasible $\mathbb{F}_{p^2}$ strict separations and 10 exact relaxed integer optima (`bench/minimum.py`, `bench/compare.py`, `bench/dkt.py`, `bench/examples.py`, `bench/recheck.py`). Reference output is recorded in `runs.txt`.
+The verification script checks both sets of finite-length local-intersection certificates (`data/short/` and `data/half/`), runs 112 toy-field direct-terminal algebra checks (`data/test185.py`), validates all 240 feasible RBRKS schedules and Merkle sibling expectations in `data/plans.json` (`data/check.py`), checks the first-order support inequalities (`bench/floor.py`) and 48 higher-order profiles (`bench/higher.py`), and asserts all 5 feasible $\mathbb{F}_{p^2}$ strict separations and 10 exact relaxed integer optima (`bench/minimum.py`, `bench/compare.py`, `bench/dkt.py`, `bench/examples.py`, `bench/recheck.py`). Reference output is recorded in `runs.txt`.
 
 ## Optional: Rebuild Searches From Scratch
 

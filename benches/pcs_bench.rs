@@ -163,14 +163,14 @@ fn bench_e2e_m20(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_verify_m24_core(c: &mut Criterion) {
+fn bench_verify_core(c: &mut Criterion) {
     let plans = load_all_plans(plans_json_path()).unwrap();
     let pool32 = rayon::ThreadPoolBuilder::new()
         .num_threads(32)
         .build()
         .unwrap();
 
-    let mut group = c.benchmark_group("verify_m24_core_sha3");
+    let mut group = c.benchmark_group("verify_core_sha3");
     group.sample_size(15);
     group.measurement_time(Duration::from_secs(5));
 
@@ -232,6 +232,6 @@ criterion_group!(
     bench_primitives,
     bench_ntt_and_merkle,
     bench_e2e_m20,
-    bench_verify_m24_core
+    bench_verify_core
 );
 criterion_main!(benches);
