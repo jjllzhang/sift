@@ -1,9 +1,28 @@
-use crate::field::{EXT_DEGREE, F, GOLDILOCKS_P, K, QUADRATIC_NON_RESIDUE};
+use crate::field::{CUBIC_EXT_DEGREE, EXT_DEGREE, F, GOLDILOCKS_P, QUADRATIC_NON_RESIDUE};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
 use std::path::Path;
+
+/// Single-table raw byte cap enforced by policy = "cap128" (128 GiB).
+pub const CAP128_TABLE_BYTES_LIMIT: u64 = 128u64 << 30;
+
+fn default_mode() -> String {
+    "RBRKS".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ext_2() -> usize {
+    EXT_DEGREE
+}
+
+fn default_106() -> u32 {
+    106
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BlockKind {
@@ -67,32 +86,61 @@ impl PlanStep {
         1usize << (self.d - self.b)
     }
 
-    /// Analytic raw table byte footprint n * 2^b * elem_bytes (8B base F, 16B quadratic ext K).
-    pub const fn analytic_table_bytes(&self, is_first: bool) -> u64 {
+    /// Analytic raw table byte footprint n * 2^b * elem_bytes (8B base F, 8*ext B extension).
+    pub const fn analytic_table_bytes_for_ext(&self, is_first: bool, ext: usize) -> u64 {
         let elem_bytes = if is_first {
             F::BYTES as u64
         } else {
-            K::BYTES as u64
+            (F::BYTES * ext) as u64
         };
         (1u64 << (self.d + self.r)) * elem_bytes
     }
+
+    /// Analytic raw table byte footprint for the default quadratic extension (8B base F, 16B K2).
+    pub const fn analytic_table_bytes(&self, is_first: bool) -> u64 {
+        self.analytic_table_bytes_for_ext(is_first, EXT_DEGREE)
+    }
 }
 
-/// Exact schedule plan parsed from repro/data/plans.json.
+/// Exact schedule plan parsed from repro/data/plans.json or repro/data/cap128.json.
+/// Large derived fields such as JSON `T` and `C` are intentionally ignored and recomputed
+/// exactly with `BigUint` from `(ext, g)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default = "default_mode")]
     pub mode: String,
+    #[serde(alias = "m")]
     pub d: usize,
     pub r: usize,
-    #[serde(rename = "use")]
+    #[serde(rename = "use", default = "default_true")]
     pub allow_large_lists: bool,
+    #[serde(default)]
     pub weights: [u64; 2],
+    #[serde(default)]
     pub shrink: usize,
     pub z: usize,
     /// Must be 0 (direct terminal verification against explicit g in K^{2^z}; no terminal sumcheck).
+    #[serde(default)]
     pub tail: u8,
+    /// Extension degree [E : F_p] in {2, 3}; defaults to 2 for legacy plans.json.
+    #[serde(default = "default_ext_2")]
+    pub ext: usize,
+    /// Per-step target security parameter; defaults to 106 for legacy plans.json.
+    #[serde(default = "default_106")]
+    pub target: u32,
+    /// Collinearity/list-size threshold parameter g (T = floor(p^ext / 2^(g+1))); defaults to 106.
+    #[serde(default = "default_106")]
+    pub g: u32,
+    /// Optional schedule policy tag (e.g. Some("cap128")).
+    #[serde(default)]
+    pub policy: Option<String>,
+    /// Optional analytic expected communication bytes recorded in cap128.json.
+    #[serde(default)]
+    pub expected_bytes: Option<f64>,
+    #[serde(default)]
     pub cost: [f64; 3],
     pub steps: Vec<PlanStep>,
+    #[serde(default)]
     pub field_draws: [u64; 2],
     pub security: f64,
 }
@@ -1149,7 +1197,47 @@ pub fn select_plan(plans: &[Plan], spec: &ConfigSpec) -> Result<Plan, PlanError>
     Ok(plan)
 }
 
-/// Pure interactive RBRKS per-step budgets (target = 106, g = 106) with sum(local errors) <= 2^-100.
+/// Canonical config name for a policy="cap128" plan: `cap128_m{d}_r{1<<r}_e{ext}`.
+pub fn cap128_config_name(plan: &Plan) -> String {
+    format!("cap128_m{}_r{}_e{}", plan.d, 1usize << plan.r, plan.ext)
+}
+
+/// Select a unique validated cap128 plan by its canonical config name.
+pub fn select_cap128_plan(plans: &[Plan], config_name: &str) -> Result<Plan, PlanError> {
+    let mut matches = plans
+        .iter()
+        .filter(|p| cap128_config_name(p) == config_name);
+    let plan = matches
+        .next()
+        .ok_or_else(|| PlanError(format!("no cap128 plan matched '{config_name}'")))?
+        .clone();
+    if matches.next().is_some() {
+        return Err(PlanError(format!(
+            "multiple cap128 plans matched '{config_name}'"
+        )));
+    }
+    plan.validate()?;
+    Ok(plan)
+}
+
+/// Filter cap128 plans with initial rate parameter `r <= max_r`, preserving input order.
+pub fn select_cap128_plans_max_r(plans: &[Plan], max_r: usize) -> Result<Vec<Plan>, PlanError> {
+    let mut selected = Vec::new();
+    for p in plans {
+        if p.r <= max_r {
+            p.validate()?;
+            selected.push(p.clone());
+        }
+    }
+    if selected.is_empty() {
+        return Err(PlanError(format!(
+            "no cap128 plans matched max_r <= {max_r}"
+        )));
+    }
+    Ok(selected)
+}
+
+/// Pure interactive RBRKS default per-step budgets (target = 106, g = 106) with sum(local errors) <= 2^-100.
 pub fn mode_budgets(mode: &str) -> Result<(u32, u32), PlanError> {
     match mode {
         "RBRKS" => Ok((106, 106)),
@@ -1175,9 +1263,11 @@ pub fn balanced_group_sizes(dim: usize, groups: usize) -> Result<Vec<usize>, Pla
     Ok(out)
 }
 
-/// Exact fresh-point group count matching repro/data/search.py and hashwork.py for Q = p^2.
-pub fn fresh_groups_for_dim(
+/// Exact fresh-point group count using exact `BigUint` arithmetic for Q = p^ext and parameter `g`.
+pub fn fresh_groups_for_dim_ext(
     mode: &str,
+    ext: usize,
+    g: u32,
     step: &PlanStep,
     remaining_dim: usize,
 ) -> Result<usize, PlanError> {
@@ -1186,10 +1276,18 @@ pub fn fresh_groups_for_dim(
             "fresh_groups_for_dim called for non-D step or c == 0".into(),
         ));
     }
-    let (_, g) = mode_budgets(mode)?;
+    let _ = mode_budgets(mode)?;
+    if ext != EXT_DEGREE && ext != CUBIC_EXT_DEGREE {
+        return Err(PlanError(format!(
+            "unsupported extension degree {ext} (expected 2 or 3)"
+        )));
+    }
+    if remaining_dim == 0 {
+        return Err(PlanError("remaining_dim must be >= 1".into()));
+    }
     let p_big = BigUint::from(GOLDILOCKS_P);
-    let q_big = &p_big * &p_big;
-    let q3 = &q_big * &q_big * &q_big;
+    let q_big = p_big.pow(ext as u32);
+    let q3 = q_big.pow(3);
     let q_pow_c = q_big.pow(step.c as u32);
     let n = 1u64 << step.log_n();
     let e = n - step.agreement;
@@ -1206,8 +1304,8 @@ pub fn fresh_groups_for_dim(
     for j in 1..=remaining_dim {
         let size = remaining_dim / j;
         let extra = remaining_dim % j;
-        let deg_u64 = (((j + extra) as u128) << size) - (j as u128);
-        let deg_pow_c = BigUint::from(deg_u64).pow(step.c as u32);
+        let deg = (BigUint::from(j + extra) << size) - BigUint::from(j);
+        let deg_pow_c = deg.pow(step.c as u32);
         let lhs = (&q3 * &deg_pow_c) << (g as usize);
         if lhs < rhs {
             return Ok(j);
@@ -1217,6 +1315,16 @@ pub fn fresh_groups_for_dim(
         "no valid fresh group count for remaining_dim={remaining_dim}, c={}",
         step.c
     )))
+}
+
+/// Exact fresh-point group count matching repro/data/search.py and hashwork.py for Q = p^2, g = 106.
+pub fn fresh_groups_for_dim(
+    mode: &str,
+    step: &PlanStep,
+    remaining_dim: usize,
+) -> Result<usize, PlanError> {
+    let (_, g) = mode_budgets(mode)?;
+    fresh_groups_for_dim_ext(mode, EXT_DEGREE, g, step, remaining_dim)
 }
 
 /// Analytic expected occupied leaves, sibling hashes, and total authenticated nodes in a depth-u binary tree.
@@ -1235,9 +1343,84 @@ pub fn analytic_auth(u: usize, t: usize) -> (f64, f64, f64) {
 }
 
 impl Plan {
-    /// Validate structural and RBRKS invariants matching repro/data/search.py::verify.
+    /// Extension element byte size (16B for ext=2, 24B for ext=3).
+    pub const fn ext_elem_bytes(&self) -> usize {
+        F::BYTES * self.ext
+    }
+
+    /// Exact Q = p^ext computed via `BigUint`.
+    pub fn field_size_biguint(&self) -> BigUint {
+        BigUint::from(GOLDILOCKS_P).pow(self.ext as u32)
+    }
+
+    /// Exact collinearity threshold T = floor(p^ext / 2^(g + 1)) computed via `BigUint`.
+    pub fn threshold_t_biguint(&self) -> BigUint {
+        self.field_size_biguint() >> ((self.g + 1) as usize)
+    }
+
+    /// Exact fresh-point group count for this plan's `(mode, ext, g)`.
+    pub fn fresh_groups_for_dim(
+        &self,
+        step: &PlanStep,
+        remaining_dim: usize,
+    ) -> Result<usize, PlanError> {
+        fresh_groups_for_dim_ext(&self.mode, self.ext, self.g, step, remaining_dim)
+    }
+
+    /// Format per-block rate exponents as a comma-separated string (e.g. `"1,13,17,21"`).
+    pub fn r_schedule_string(&self) -> String {
+        self.steps
+            .iter()
+            .map(|s| s.r.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Format per-block fold widths `b` as a comma-separated string (e.g. `"3,4,4,4"`).
+    pub fn b_schedule_string(&self) -> String {
+        self.steps
+            .iter()
+            .map(|s| s.b.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Format per-block `log_n` values as a comma-separated string (e.g. `"20,28,28,28"`).
+    pub fn logn_schedule_string(&self) -> String {
+        self.steps
+            .iter()
+            .map(|s| s.log_n().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// First-block decoding radius percentage `100 * (n - A) / n`.
+    pub fn first_radius_pct(&self) -> f64 {
+        let s0 = &self.steps[0];
+        let n = 1u64 << s0.log_n();
+        100.0 * (n - s0.agreement) as f64 / n as f64
+    }
+
+    /// Whether this plan uses the legacy `FP2_DIRECT_V2` canonical encoding.
+    pub fn is_legacy_fp2_v2(&self) -> bool {
+        self.policy.is_none() && self.ext == EXT_DEGREE && self.target == 106 && self.g == 106
+    }
+
+    /// Validate structural and RBRKS invariants matching repro/data/search.py::verify and cap128.json.
     pub fn validate(&self) -> Result<(), PlanError> {
-        let (_, g) = mode_budgets(&self.mode)?;
+        let _ = mode_budgets(&self.mode)?;
+        if self.ext != EXT_DEGREE && self.ext != CUBIC_EXT_DEGREE {
+            return Err(PlanError(format!(
+                "unsupported extension degree ext={} (expected 2 or 3)",
+                self.ext
+            )));
+        }
+        if self.target == 0 || self.g == 0 {
+            return Err(PlanError(format!(
+                "invalid security parameters target={}, g={}",
+                self.target, self.g
+            )));
+        }
         if self.steps.is_empty() || self.steps.len() > 16 {
             return Err(PlanError(format!(
                 "invalid step count: {}",
@@ -1255,9 +1438,8 @@ impl Plan {
                 self.tail
             )));
         }
-        let p_big = BigUint::from(GOLDILOCKS_P);
-        let q_big = &p_big * &p_big;
-        let t_thresh: BigUint = &q_big >> ((g + 1) as usize);
+        let t_thresh = self.threshold_t_biguint();
+        let is_cap128 = self.policy.as_deref() == Some("cap128");
 
         for (i, step) in self.steps.iter().enumerate() {
             if step.b == 0 || step.b > 8 {
@@ -1272,6 +1454,12 @@ impl Plan {
             let u = step.log_n();
             if u > 32 {
                 return Err(PlanError(format!("step {i}: log_n={u} exceeds 32")));
+            }
+            if step.d + step.r >= usize::BITS as usize {
+                return Err(PlanError(format!(
+                    "step {i}: table exponent d+r={} overflows usize",
+                    step.d + step.r
+                )));
             }
             let n = 1u64 << u;
             let k = 1u64 << (step.d - step.b);
@@ -1321,6 +1509,14 @@ impl Plan {
                     step.groups, step.d
                 )));
             }
+            if is_cap128 {
+                let table_bytes = step.analytic_table_bytes_for_ext(i == 0, self.ext);
+                if table_bytes > CAP128_TABLE_BYTES_LIMIT {
+                    return Err(PlanError(format!(
+                        "step {i}: table size {table_bytes} B exceeds cap128 limit {CAP128_TABLE_BYTES_LIMIT} B"
+                    )));
+                }
+            }
             if i + 1 < self.steps.len() {
                 let next = &self.steps[i + 1];
                 if next.d != step.d - step.b {
@@ -1331,7 +1527,16 @@ impl Plan {
                         step.d - step.b
                     )));
                 }
-                if next.r <= step.r || next.r > step.r + step.b - self.shrink {
+                if self.policy.is_some() {
+                    if next.r <= step.r {
+                        return Err(PlanError(format!(
+                            "step {i}->{}: next.r={} must strictly increase from r={}",
+                            i + 1,
+                            next.r,
+                            step.r
+                        )));
+                    }
+                } else if next.r <= step.r || next.r > step.r + step.b - self.shrink {
                     return Err(PlanError(format!(
                         "step {i}->{}: next.r={} violates shrink={} from r={}, b={}",
                         i + 1,
@@ -1352,14 +1557,33 @@ impl Plan {
         Ok(())
     }
 
-    /// Canonical injective byte serialization binding all protocol and schedule parameters
-    /// (Goldilocks quadratic extension Q = p^2, RBRKS mode, direct terminal verification).
+    /// Canonical injective byte serialization binding all protocol and schedule parameters.
+    /// Legacy quadratic `plans.json` plans (`policy=None, ext=2, target=106, g=106`) keep the
+    /// exact `V2` byte layout; `cap128` / `ext=3` / custom `(target, g)` plans use the domain-
+    /// separated `V3` layout binding `ext`, non-residue `7`, `target`, `g`, and `policy`.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(256);
-        out.extend_from_slice(b"SIFT_RS_PCS_PLAN_FP2_DIRECT_V2");
-        out.extend_from_slice(&GOLDILOCKS_P.to_le_bytes());
-        out.extend_from_slice(&(EXT_DEGREE as u32).to_le_bytes());
-        out.extend_from_slice(&QUADRATIC_NON_RESIDUE.to_le_bytes());
+        let mut out = Vec::with_capacity(288);
+        if self.is_legacy_fp2_v2() {
+            out.extend_from_slice(b"SIFT_RS_PCS_PLAN_FP2_DIRECT_V2");
+            out.extend_from_slice(&GOLDILOCKS_P.to_le_bytes());
+            out.extend_from_slice(&(EXT_DEGREE as u32).to_le_bytes());
+            out.extend_from_slice(&QUADRATIC_NON_RESIDUE.to_le_bytes());
+        } else {
+            out.extend_from_slice(b"SIFT_RS_PCS_PLAN_DIRECT_V3");
+            out.extend_from_slice(&GOLDILOCKS_P.to_le_bytes());
+            out.extend_from_slice(&(self.ext as u32).to_le_bytes());
+            out.extend_from_slice(&QUADRATIC_NON_RESIDUE.to_le_bytes());
+            out.extend_from_slice(&self.target.to_le_bytes());
+            out.extend_from_slice(&self.g.to_le_bytes());
+            match &self.policy {
+                None => out.push(0),
+                Some(policy) => {
+                    out.push(1);
+                    out.extend_from_slice(&(policy.len() as u32).to_le_bytes());
+                    out.extend_from_slice(policy.as_bytes());
+                }
+            }
+        }
         out.extend_from_slice(&(self.mode.len() as u32).to_le_bytes());
         out.extend_from_slice(self.mode.as_bytes());
         out.extend_from_slice(&(self.d as u32).to_le_bytes());
@@ -1390,15 +1614,16 @@ impl Plan {
 
     /// Recompute analytic expected communication, tree nodes, Keccak-f perms, mult proxy,
     /// analytical table footprints, and [coins, small] draws under direct terminal verification
-    /// (16-byte K elements, no MCA tail, no terminal sumcheck bytes or cost).
+    /// (8*ext-byte extension elements, no MCA tail, no terminal sumcheck bytes or cost).
     pub fn analytic_summary(&self) -> Result<AnalyticSummary, PlanError> {
         self.validate()?;
         let z = self.z;
         let k_res = 1u64 << z;
         let eq_mult = |w: usize| -> u64 { 2 * ((w - z) as u64) + k_res - 1 };
+        let ext_bytes = self.ext_elem_bytes();
 
-        // Explicit terminal vector g in K^{2^z} only (zero terminal sumcheck bytes or mults).
-        let mut total_bytes = (K::BYTES * (1usize << z)) as f64;
+        // Explicit terminal vector g in E^{2^z} only (zero terminal sumcheck bytes or mults).
+        let mut total_bytes = (ext_bytes * (1usize << z)) as f64;
         let mut total_nodes = 0.0f64;
         let mut total_perms = 0.0f64;
         let mut total_mult = 0u64;
@@ -1411,9 +1636,9 @@ impl Plan {
             let big_b = 1usize << a.b;
             let (v, side, nodes) = analytic_auth(a.log_n(), a.t);
             let plain = a.h * (a.b + 1) + (2 + 2 * a.c) * a.b;
-            let elem_bytes = if first { F::BYTES } else { K::BYTES };
+            let elem_bytes = if first { F::BYTES } else { ext_bytes };
             total_bytes +=
-                32.0 * (1.0 + side) + (elem_bytes * big_b) as f64 * v + (K::BYTES * plain) as f64;
+                32.0 * (1.0 + side) + (elem_bytes * big_b) as f64 * v + (ext_bytes * plain) as f64;
             total_nodes += nodes;
 
             let extra_perms = (16 + elem_bytes * big_b) / 136;
@@ -1438,7 +1663,7 @@ impl Plan {
             if a.kind == BlockKind::D {
                 for fold_i in 0..a.b {
                     let w = a.d - 1 - fold_i;
-                    let ng = fresh_groups_for_dim(&self.mode, a, w)?;
+                    let ng = self.fresh_groups_for_dim(a, w)?;
                     coins += (a.c * w + a.c) as u64;
                     small += (ng * a.c + 1) as u64;
                 }
@@ -1453,11 +1678,12 @@ impl Plan {
             small += (a.h * a.groups + a.b + usize::from(batch > 0)) as u64;
 
             if !first {
-                peak_ext_bytes = peak_ext_bytes.max(a.analytic_table_bytes(false));
+                peak_ext_bytes =
+                    peak_ext_bytes.max(a.analytic_table_bytes_for_ext(false, self.ext));
             }
         }
 
-        let commit_bytes = 32 + K::BYTES * self.steps[0].h;
+        let commit_bytes = 32 + ext_bytes * self.steps[0].h;
         let open_bytes = total_bytes - commit_bytes as f64;
         Ok(AnalyticSummary {
             expected_total_bytes: total_bytes,
@@ -1468,7 +1694,7 @@ impl Plan {
             expected_tree_nodes: total_nodes,
             expected_tree_perms: total_perms,
             expected_mult: total_mult,
-            analytic_init_table_bytes: self.steps[0].analytic_table_bytes(true),
+            analytic_init_table_bytes: self.steps[0].analytic_table_bytes_for_ext(true, self.ext),
             analytic_peak_ext_table_bytes: peak_ext_bytes,
             computed_field_draws: [coins, small],
             security_bits: self.security,
