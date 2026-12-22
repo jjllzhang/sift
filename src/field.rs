@@ -6,10 +6,14 @@ use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 pub const GOLDILOCKS_P: u64 = 0xFFFF_FFFF_0000_0001;
 /// Epsilon = 2^64 - p = 2^32 - 1.
 pub const EPSILON: u64 = 0xFFFF_FFFF;
-/// Quadratic non-residue and primitive root of F_p^*.
+/// Quadratic non-residue and primitive root of F_p^* (also a cubic non-residue since 3 | p - 1).
 pub const QUADRATIC_NON_RESIDUE: u64 = 7;
-/// Extension degree [K : F_p] = 2 (Q = p^2).
+/// Default quadratic extension degree [K2 : F_p] = 2 (Q = p^2).
 pub const EXT_DEGREE: usize = 2;
+/// Cubic extension degree [K3 : F_p] = 3 (Q = p^3).
+pub const CUBIC_EXT_DEGREE: usize = 3;
+/// Expected cubic character 7^((p-1)/3) mod p != 1 confirming u^3 - 7 is irreducible over F_p.
+pub const CUBIC_NON_RESIDUE_CHAR: u64 = 0xFFFF_FFFE_0000_0001;
 /// Maximum 2-adicity of F_p^*: 2^32 divides p - 1.
 pub const TWO_ADICITY: u32 = 32;
 /// Primitive 2^32-th root of unity in F_p^*: 7^((p-1)/2^32) mod p.
@@ -271,18 +275,60 @@ impl MulAssign for F {
     }
 }
 
-/// Quadratic extension field K = F_p[u] / (u^2 - 7) ~= F_{p^2}, canonical LE encoding of 16 bytes.
+/// Minimal static-dispatch trait for Goldilocks extension fields (K2 = F_{p^2}, K3 = F_{p^3}).
+pub trait ExtField:
+    Copy
+    + Clone
+    + Default
+    + PartialEq
+    + Eq
+    + std::hash::Hash
+    + fmt::Debug
+    + Send
+    + Sync
+    + 'static
+    + Add<Output = Self>
+    + AddAssign
+    + Sub<Output = Self>
+    + SubAssign
+    + Neg<Output = Self>
+    + Mul<Output = Self>
+    + MulAssign
+{
+    const DEGREE: usize;
+    const BYTES: usize;
+    const ZERO: Self;
+    const ONE: Self;
+
+    fn from_base(c0: F) -> Self;
+    fn mul_base(self, rhs: F) -> Self;
+    fn double(self) -> Self;
+    fn square(self) -> Self;
+    fn lerp(a: Self, b: Self, t: Self) -> Self;
+    fn lerp_base(a: F, b: F, t: Self) -> Self;
+    fn inv(self) -> Option<Self>;
+    fn from_base_limbs(limbs: &[F]) -> Self;
+    fn as_base_limbs(&self) -> &[F];
+    fn write_le(self, dst: &mut [u8]);
+    fn extend_le(self, dst: &mut Vec<u8>);
+    fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError>;
+}
+
+/// Quadratic extension field K2 = F_p[u] / (u^2 - 7) ~= F_{p^2}, canonical LE encoding of 16 bytes.
 #[derive(Copy, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(C)]
-pub struct K(pub [F; 2]);
+pub struct K2(pub [F; 2]);
 
-impl fmt::Debug for K {
+/// Default quadratic extension type alias preserving existing API compatibility.
+pub type K = K2;
+
+impl fmt::Debug for K2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "K({}, {})", self.0[0].0, self.0[1].0)
+        write!(f, "K2({}, {})", self.0[0].0, self.0[1].0)
     }
 }
 
-impl K {
+impl K2 {
     pub const ZERO: Self = Self([F::ZERO, F::ZERO]);
     pub const ONE: Self = Self([F::ONE, F::ZERO]);
     pub const BYTES: usize = 16;
@@ -431,7 +477,7 @@ impl K {
     }
 }
 
-impl Add for K {
+impl Add for K2 {
     type Output = Self;
     #[inline(always)]
     fn add(self, rhs: Self) -> Self {
@@ -439,14 +485,14 @@ impl Add for K {
     }
 }
 
-impl AddAssign for K {
+impl AddAssign for K2 {
     #[inline(always)]
     fn add_assign(&mut self, rhs: Self) {
         *self = self.add_const(rhs);
     }
 }
 
-impl Sub for K {
+impl Sub for K2 {
     type Output = Self;
     #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
@@ -454,14 +500,14 @@ impl Sub for K {
     }
 }
 
-impl SubAssign for K {
+impl SubAssign for K2 {
     #[inline(always)]
     fn sub_assign(&mut self, rhs: Self) {
         *self = self.sub_const(rhs);
     }
 }
 
-impl Neg for K {
+impl Neg for K2 {
     type Output = Self;
     #[inline(always)]
     fn neg(self) -> Self {
@@ -469,7 +515,7 @@ impl Neg for K {
     }
 }
 
-impl Mul for K {
+impl Mul for K2 {
     type Output = Self;
     #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
@@ -477,10 +523,416 @@ impl Mul for K {
     }
 }
 
-impl MulAssign for K {
+impl MulAssign for K2 {
     #[inline(always)]
     fn mul_assign(&mut self, rhs: Self) {
         *self = self.mul_const(rhs);
+    }
+}
+
+impl ExtField for K2 {
+    const DEGREE: usize = EXT_DEGREE;
+    const BYTES: usize = Self::BYTES;
+    const ZERO: Self = Self::ZERO;
+    const ONE: Self = Self::ONE;
+
+    #[inline(always)]
+    fn from_base(c0: F) -> Self {
+        Self::from_base(c0)
+    }
+
+    #[inline(always)]
+    fn mul_base(self, rhs: F) -> Self {
+        Self::mul_base(self, rhs)
+    }
+
+    #[inline(always)]
+    fn double(self) -> Self {
+        Self::double(self)
+    }
+
+    #[inline(always)]
+    fn square(self) -> Self {
+        Self::square(self)
+    }
+
+    #[inline(always)]
+    fn lerp(a: Self, b: Self, t: Self) -> Self {
+        Self::lerp(a, b, t)
+    }
+
+    #[inline(always)]
+    fn lerp_base(a: F, b: F, t: Self) -> Self {
+        Self::lerp_base(a, b, t)
+    }
+
+    #[inline(always)]
+    fn inv(self) -> Option<Self> {
+        Self::inv(self)
+    }
+
+    #[inline(always)]
+    fn from_base_limbs(limbs: &[F]) -> Self {
+        debug_assert_eq!(limbs.len(), Self::DEGREE);
+        Self([limbs[0], limbs[1]])
+    }
+
+    #[inline(always)]
+    fn as_base_limbs(&self) -> &[F] {
+        &self.0
+    }
+
+    #[inline(always)]
+    fn write_le(self, dst: &mut [u8]) {
+        debug_assert_eq!(dst.len(), Self::BYTES);
+        dst[0..8].copy_from_slice(&self.0[0].to_le_bytes());
+        dst[8..16].copy_from_slice(&self.0[1].to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn extend_le(self, dst: &mut Vec<u8>) {
+        dst.extend_from_slice(&self.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError> {
+        Self::from_le_slice(slice)
+    }
+}
+
+/// Cubic extension field K3 = F_p[u] / (u^3 - 7) ~= F_{p^3}, canonical LE encoding of 24 bytes.
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(C)]
+pub struct K3(pub [F; 3]);
+
+impl fmt::Debug for K3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "K3({}, {}, {})", self.0[0].0, self.0[1].0, self.0[2].0)
+    }
+}
+
+impl K3 {
+    pub const ZERO: Self = Self([F::ZERO, F::ZERO, F::ZERO]);
+    pub const ONE: Self = Self([F::ONE, F::ZERO, F::ZERO]);
+    pub const BYTES: usize = 24;
+
+    #[inline(always)]
+    pub const fn new(c0: F, c1: F, c2: F) -> Self {
+        Self([c0, c1, c2])
+    }
+
+    #[inline(always)]
+    pub const fn from_base(c0: F) -> Self {
+        Self([c0, F::ZERO, F::ZERO])
+    }
+
+    #[inline(always)]
+    pub const fn coeffs(self) -> [F; 3] {
+        self.0
+    }
+
+    #[inline(always)]
+    pub fn to_le_bytes(self) -> [u8; 24] {
+        let mut out = [0u8; 24];
+        out[0..8].copy_from_slice(&self.0[0].to_le_bytes());
+        out[8..16].copy_from_slice(&self.0[1].to_le_bytes());
+        out[16..24].copy_from_slice(&self.0[2].to_le_bytes());
+        out
+    }
+
+    #[inline(always)]
+    pub fn from_le_bytes(bytes: [u8; 24]) -> Result<Self, FieldError> {
+        let mut b0 = [0u8; 8];
+        let mut b1 = [0u8; 8];
+        let mut b2 = [0u8; 8];
+        b0.copy_from_slice(&bytes[0..8]);
+        b1.copy_from_slice(&bytes[8..16]);
+        b2.copy_from_slice(&bytes[16..24]);
+        Ok(Self([
+            F::from_le_bytes(b0)?,
+            F::from_le_bytes(b1)?,
+            F::from_le_bytes(b2)?,
+        ]))
+    }
+
+    #[inline(always)]
+    pub fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError> {
+        if slice.len() != Self::BYTES {
+            return Err(FieldError::InvalidByteLength {
+                expected: Self::BYTES,
+                actual: slice.len(),
+            });
+        }
+        let mut buf = [0u8; 24];
+        buf.copy_from_slice(slice);
+        Self::from_le_bytes(buf)
+    }
+
+    #[inline(always)]
+    pub const fn add_const(self, rhs: Self) -> Self {
+        Self([
+            self.0[0].add_const(rhs.0[0]),
+            self.0[1].add_const(rhs.0[1]),
+            self.0[2].add_const(rhs.0[2]),
+        ])
+    }
+
+    #[inline(always)]
+    pub const fn sub_const(self, rhs: Self) -> Self {
+        Self([
+            self.0[0].sub_const(rhs.0[0]),
+            self.0[1].sub_const(rhs.0[1]),
+            self.0[2].sub_const(rhs.0[2]),
+        ])
+    }
+
+    #[inline(always)]
+    pub const fn neg_const(self) -> Self {
+        Self([
+            self.0[0].neg_const(),
+            self.0[1].neg_const(),
+            self.0[2].neg_const(),
+        ])
+    }
+
+    #[inline(always)]
+    pub const fn double(self) -> Self {
+        Self([self.0[0].double(), self.0[1].double(), self.0[2].double()])
+    }
+
+    #[inline(always)]
+    pub const fn mul_base(self, rhs: F) -> Self {
+        Self([
+            self.0[0].mul_const(rhs),
+            self.0[1].mul_const(rhs),
+            self.0[2].mul_const(rhs),
+        ])
+    }
+
+    /// Karatsuba multiplication in F_p[u] / (u^3 - 7): 6 base-field multiplications + 2 * mul_by_non_residue.
+    #[inline(always)]
+    pub const fn mul_const(self, rhs: Self) -> Self {
+        let [a0, a1, a2] = self.0;
+        let [b0, b1, b2] = rhs.0;
+
+        let v0 = a0.mul_const(b0);
+        let v1 = a1.mul_const(b1);
+        let v2 = a2.mul_const(b2);
+
+        let cross12 = a1
+            .add_const(a2)
+            .mul_const(b1.add_const(b2))
+            .sub_const(v1)
+            .sub_const(v2);
+        let c0 = v0.add_const(cross12.mul_by_non_residue());
+
+        let cross01 = a0
+            .add_const(a1)
+            .mul_const(b0.add_const(b1))
+            .sub_const(v0)
+            .sub_const(v1);
+        let c1 = cross01.add_const(v2.mul_by_non_residue());
+
+        let cross02 = a0
+            .add_const(a2)
+            .mul_const(b0.add_const(b2))
+            .sub_const(v0)
+            .sub_const(v2);
+        let c2 = cross02.add_const(v1);
+
+        Self([c0, c1, c2])
+    }
+
+    /// Chung-Hasan squaring in F_p[u] / (u^3 - 7): 5 base-field multiplications + 2 * mul_by_non_residue.
+    #[inline(always)]
+    pub const fn square(self) -> Self {
+        let [a0, a1, a2] = self.0;
+
+        let s0 = a0.square();
+        let s1 = a0.mul_const(a1).double();
+        let s2 = a0.sub_const(a1).add_const(a2).square();
+        let s3 = a1.mul_const(a2).double();
+        let s4 = a2.square();
+
+        let c0 = s0.add_const(s3.mul_by_non_residue());
+        let c1 = s1.add_const(s4.mul_by_non_residue());
+        let c2 = s1.add_const(s2).add_const(s3).sub_const(s0).sub_const(s4);
+
+        Self([c0, c1, c2])
+    }
+
+    /// Linear interpolation (1 - t) * a + t * b = a + t * (b - a).
+    #[inline(always)]
+    pub const fn lerp(a: Self, b: Self, t: Self) -> Self {
+        a.add_const(t.mul_const(b.sub_const(a)))
+    }
+
+    /// Mixed linear interpolation for base-field endpoints: (1 - t) * a + t * b.
+    #[inline(always)]
+    pub const fn lerp_base(a: F, b: F, t: Self) -> Self {
+        let diff = b.sub_const(a);
+        let prod = t.mul_base(diff);
+        Self([prod.0[0].add_const(a), prod.0[1], prod.0[2]])
+    }
+
+    #[inline]
+    pub const fn pow(self, mut exp: u64) -> Self {
+        let mut base = self;
+        let mut acc = Self::ONE;
+        while exp > 0 {
+            if exp & 1 == 1 {
+                acc = acc.mul_const(base);
+            }
+            base = base.square();
+            exp >>= 1;
+        }
+        acc
+    }
+
+    /// Exact multiplicative inverse in F_p[u]/(u^3 - 7) via adjugate / cubic norm (1 base inv).
+    pub const fn inv(self) -> Option<Self> {
+        let [a0, a1, a2] = self.0;
+        let t0 = a0.square().sub_const(a1.mul_const(a2).mul_by_non_residue());
+        let t1 = a2.square().mul_by_non_residue().sub_const(a0.mul_const(a1));
+        let t2 = a1.square().sub_const(a0.mul_const(a2));
+
+        let norm = a0.mul_const(t0).add_const(
+            a2.mul_const(t1)
+                .add_const(a1.mul_const(t2))
+                .mul_by_non_residue(),
+        );
+        match norm.inv() {
+            Some(inv_norm) => Some(Self([
+                t0.mul_const(inv_norm),
+                t1.mul_const(inv_norm),
+                t2.mul_const(inv_norm),
+            ])),
+            None => None,
+        }
+    }
+}
+
+impl Add for K3 {
+    type Output = Self;
+    #[inline(always)]
+    fn add(self, rhs: Self) -> Self {
+        self.add_const(rhs)
+    }
+}
+
+impl AddAssign for K3 {
+    #[inline(always)]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = self.add_const(rhs);
+    }
+}
+
+impl Sub for K3 {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, rhs: Self) -> Self {
+        self.sub_const(rhs)
+    }
+}
+
+impl SubAssign for K3 {
+    #[inline(always)]
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = self.sub_const(rhs);
+    }
+}
+
+impl Neg for K3 {
+    type Output = Self;
+    #[inline(always)]
+    fn neg(self) -> Self {
+        self.neg_const()
+    }
+}
+
+impl Mul for K3 {
+    type Output = Self;
+    #[inline(always)]
+    fn mul(self, rhs: Self) -> Self {
+        self.mul_const(rhs)
+    }
+}
+
+impl MulAssign for K3 {
+    #[inline(always)]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = self.mul_const(rhs);
+    }
+}
+
+impl ExtField for K3 {
+    const DEGREE: usize = CUBIC_EXT_DEGREE;
+    const BYTES: usize = Self::BYTES;
+    const ZERO: Self = Self::ZERO;
+    const ONE: Self = Self::ONE;
+
+    #[inline(always)]
+    fn from_base(c0: F) -> Self {
+        Self::from_base(c0)
+    }
+
+    #[inline(always)]
+    fn mul_base(self, rhs: F) -> Self {
+        Self::mul_base(self, rhs)
+    }
+
+    #[inline(always)]
+    fn double(self) -> Self {
+        Self::double(self)
+    }
+
+    #[inline(always)]
+    fn square(self) -> Self {
+        Self::square(self)
+    }
+
+    #[inline(always)]
+    fn lerp(a: Self, b: Self, t: Self) -> Self {
+        Self::lerp(a, b, t)
+    }
+
+    #[inline(always)]
+    fn lerp_base(a: F, b: F, t: Self) -> Self {
+        Self::lerp_base(a, b, t)
+    }
+
+    #[inline(always)]
+    fn inv(self) -> Option<Self> {
+        Self::inv(self)
+    }
+
+    #[inline(always)]
+    fn from_base_limbs(limbs: &[F]) -> Self {
+        debug_assert_eq!(limbs.len(), Self::DEGREE);
+        Self([limbs[0], limbs[1], limbs[2]])
+    }
+
+    #[inline(always)]
+    fn as_base_limbs(&self) -> &[F] {
+        &self.0
+    }
+
+    #[inline(always)]
+    fn write_le(self, dst: &mut [u8]) {
+        debug_assert_eq!(dst.len(), Self::BYTES);
+        dst[0..8].copy_from_slice(&self.0[0].to_le_bytes());
+        dst[8..16].copy_from_slice(&self.0[1].to_le_bytes());
+        dst[16..24].copy_from_slice(&self.0[2].to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn extend_le(self, dst: &mut Vec<u8>) {
+        dst.extend_from_slice(&self.to_le_bytes());
+    }
+
+    #[inline(always)]
+    fn from_le_slice(slice: &[u8]) -> Result<Self, FieldError> {
+        Self::from_le_slice(slice)
     }
 }
 
@@ -537,7 +989,8 @@ fn is_prime_u64(n: u64) -> bool {
 }
 
 /// Verify that p = 2^64 - 2^32 + 1 is prime, supports 2^32-smooth multiplicative subgroups,
-/// and that u^2 - 7 is irreducible over F_p (7 is a quadratic non-residue), matching repro/data/check.py.
+/// and that both u^2 - 7 and u^3 - 7 are irreducible over F_p (7 is a primitive root, hence both
+/// a quadratic and cubic non-residue), matching repro/data/check.py.
 pub fn verify_field_parameters() -> Result<(), FieldError> {
     let expected_p: u128 = (1u128 << 64) - (1u128 << 32) + 1;
     if GOLDILOCKS_P as u128 != expected_p {
@@ -561,6 +1014,19 @@ pub fn verify_field_parameters() -> Result<(), FieldError> {
         return Err(FieldError::InvalidFieldParameters(format!(
             "7^((p-1)/2) = {:?}, expected {:?} != 1",
             quad_char, expected_quad_char
+        )));
+    }
+    if (GOLDILOCKS_P - 1) % 3 != 0 {
+        return Err(FieldError::InvalidFieldParameters(
+            "3 does not divide p - 1".into(),
+        ));
+    }
+    let cubic_char = F(QUADRATIC_NON_RESIDUE).pow((GOLDILOCKS_P - 1) / 3);
+    let expected_cubic_char = F(CUBIC_NON_RESIDUE_CHAR);
+    if cubic_char != expected_cubic_char || cubic_char == F::ONE {
+        return Err(FieldError::InvalidFieldParameters(format!(
+            "7^((p-1)/3) = {:?}, expected {:?} != 1",
+            cubic_char, expected_cubic_char
         )));
     }
     // Verify p - 1 = 2^32 * 3 * 5 * 17 * 257 * 65537 and that 7 is a primitive root of F_p^*.
@@ -677,5 +1143,111 @@ mod tests {
         let mut bad = bytes;
         bad[8..16].copy_from_slice(&GOLDILOCKS_P.to_le_bytes());
         assert!(K::from_le_bytes(bad).is_err());
+    }
+
+    fn naive_k3_mul(a: K3, b: K3) -> K3 {
+        let [a0, a1, a2] = a.coeffs();
+        let [b0, b1, b2] = b.coeffs();
+        let nr = F(QUADRATIC_NON_RESIDUE);
+        let c0 = a0 * b0 + nr * (a1 * b2 + a2 * b1);
+        let c1 = a0 * b1 + a1 * b0 + nr * (a2 * b2);
+        let c2 = a0 * b2 + a1 * b1 + a2 * b0;
+        K3::new(c0, c1, c2)
+    }
+
+    #[test]
+    fn cubic_extension_field_identities_and_naive_equivalence() {
+        assert_eq!(K3::BYTES, 24);
+        assert_eq!(K3::DEGREE, 3);
+        assert_eq!(std::mem::size_of::<K3>(), 24);
+        assert_eq!(std::mem::size_of::<K2>(), 16);
+
+        // u^3 == 7 and u^2 != 7, u != 0
+        let u = K3::new(F::ZERO, F::ONE, F::ZERO);
+        let u2 = u * u;
+        assert_eq!(u2, K3::new(F::ZERO, F::ZERO, F::ONE));
+        assert_eq!(u.square(), u2);
+        assert_eq!(u2 * u, K3::from_base(F(QUADRATIC_NON_RESIDUE)));
+
+        // Base embedding homomorphism F -> K3
+        let fx = F(0x1234_5678_9abc_def0);
+        let fy = F(GOLDILOCKS_P - 19);
+        assert_eq!(
+            K3::from_base(fx) + K3::from_base(fy),
+            K3::from_base(fx + fy)
+        );
+        assert_eq!(
+            K3::from_base(fx) * K3::from_base(fy),
+            K3::from_base(fx * fy)
+        );
+        assert_eq!(
+            K3::from_base(fx).inv().unwrap(),
+            K3::from_base(fx.inv().unwrap())
+        );
+
+        let samples = [
+            K3::ZERO,
+            K3::ONE,
+            u,
+            u2,
+            K3::new(F(123456789012345), F(GOLDILOCKS_P - 3), F(42)),
+            K3::new(
+                F(GOLDILOCKS_P - 1),
+                F(GOLDILOCKS_P - 2),
+                F(GOLDILOCKS_P - 1),
+            ),
+            K3::new(F(7), F(1u64 << 40), F(EPSILON)),
+            K3::new(F::ZERO, F(999_999_937), F(1u64 << 32)),
+        ];
+
+        for &a in &samples {
+            assert_eq!(a.square(), naive_k3_mul(a, a));
+            assert_eq!(a * a, a.square());
+            assert_eq!(a.double(), a + a);
+            assert_eq!(a + (-a), K3::ZERO);
+            assert_eq!(a.mul_base(fx), a * K3::from_base(fx));
+            assert_eq!(
+                K3::lerp_base(fx, fy, a),
+                K3::lerp(K3::from_base(fx), K3::from_base(fy), a)
+            );
+
+            if a == K3::ZERO {
+                assert!(a.inv().is_none());
+            } else {
+                let inv = a.inv().expect("nonzero K3 element must be invertible");
+                assert_eq!(a * inv, K3::ONE);
+                assert_eq!(inv * a, K3::ONE);
+            }
+
+            // Roundtrip 24-byte canonical LE encoding via both inherent and trait methods
+            let bytes = a.to_le_bytes();
+            assert_eq!(K3::from_le_bytes(bytes).unwrap(), a);
+            assert_eq!(<K3 as ExtField>::from_le_slice(&bytes).unwrap(), a);
+            let mut buf = [0u8; 24];
+            a.write_le(&mut buf);
+            assert_eq!(buf, bytes);
+            let mut vec_buf = Vec::new();
+            a.extend_le(&mut vec_buf);
+            assert_eq!(vec_buf.as_slice(), &bytes);
+
+            for &b in &samples {
+                let prod = a * b;
+                assert_eq!(prod, naive_k3_mul(a, b));
+                assert_eq!(prod, b * a);
+                for &c in &samples {
+                    assert_eq!((a * b) * c, a * (b * c));
+                    assert_eq!(a * (b + c), a * b + a * c);
+                }
+            }
+        }
+
+        // Reject non-canonical limb in any of the 3 positions
+        for limb_idx in 0..3 {
+            let mut bad = K3::ONE.to_le_bytes();
+            bad[limb_idx * 8..(limb_idx + 1) * 8].copy_from_slice(&GOLDILOCKS_P.to_le_bytes());
+            assert!(K3::from_le_bytes(bad).is_err());
+            assert!(K3::from_le_slice(&bad).is_err());
+        }
+        assert!(K3::from_le_slice(&[0u8; 16]).is_err());
     }
 }
