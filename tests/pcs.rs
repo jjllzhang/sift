@@ -6,7 +6,8 @@ mod common {
 
 use common::naive::check_matches_naive_ext;
 use sift::algebra::field::{
-    CUBIC_EXT_DEGREE, ExtField, F, GOLDILOCKS_P, K, K2, K3, verify_field_parameters,
+    BASE_BYTES, CUBIC_EXT_DEGREE, ExtensionField, F, GOLDILOCKS_P, Goldilocks, K, K2, K3,
+    PrimeCharacteristicRing, ext_bytes, new_canonical_f, verify_field_parameters,
 };
 use sift::algebra::poly::mle_f;
 use sift::hash::{Blake3Backend, HashBackend, Sha3Backend};
@@ -31,17 +32,18 @@ impl SplitMix64 {
         loop {
             let v = self.next_u64();
             if v < GOLDILOCKS_P {
-                return F::new_canonical(v).unwrap();
+                return new_canonical_f(v).unwrap();
             }
         }
     }
 
-    fn next_ext<E: ExtField>(&mut self) -> E {
+    fn next_ext<E: ExtensionField<Goldilocks>>(&mut self) -> E {
         let mut limbs = [F::ZERO; CUBIC_EXT_DEGREE];
-        for limb in &mut limbs[..E::DEGREE] {
+        for limb in &mut limbs[..E::DIMENSION] {
             *limb = self.next_f();
         }
-        E::from_base_limbs(&limbs[..E::DEGREE])
+        E::from_basis_coefficients_slice(&limbs[..E::DIMENSION])
+            .expect("slice length equals E::DIMENSION")
     }
 }
 
@@ -105,7 +107,7 @@ fn synthetic_plan(
     plan
 }
 
-fn run_matches_naive<H: HashBackend, E: ExtField>(
+fn run_matches_naive<H: HashBackend, E: ExtensionField<Goldilocks>>(
     target: u32,
     g: u32,
     rates: [usize; 3],
@@ -114,7 +116,7 @@ fn run_matches_naive<H: HashBackend, E: ExtField>(
 ) {
     let mut rng = SplitMix64(seed);
     for &modes in combos {
-        let plan = synthetic_plan(E::DEGREE, target, g, rates, modes);
+        let plan = synthetic_plan(E::DIMENSION, target, g, rates, modes);
         let msg: Vec<F> = (0..(1usize << plan.d)).map(|_| rng.next_f()).collect();
         let z: Vec<E> = (0..plan.d).map(|_| rng.next_ext::<E>()).collect();
         let y = mle_f(&msg, &z);
@@ -130,30 +132,27 @@ fn run_matches_naive<H: HashBackend, E: ExtField>(
         // 1. Independent O(N^2) dense-algebra oracle + Lagrange column recovery.
         check_matches_naive_ext::<H, E>(&plan, &msg, &z, y, &cm, &proof);
 
-        // 2. Verify serialized bytes in sequential and parallel modes.
-        let v1 = verify_bytes_ext::<H, E>(&plan, &cm_bytes, &z, y, &proof_bytes, false).unwrap();
-        let v2 = verify_bytes_ext::<H, E>(&plan, &cm_bytes, &z, y, &proof_bytes, true).unwrap();
+        // 2. Verify serialized bytes (single-threaded SIMD verifier).
+        let v1 = verify_bytes_ext::<H, E>(&plan, &cm_bytes, &z, y, &proof_bytes).unwrap();
 
         assert_eq!(v1.final_link_hex, open_m.final_link_hex);
         assert_eq!(v1.final_round_index, open_m.final_round_index);
-        assert_eq!(v1.final_link_hex, v2.final_link_hex);
         assert_eq!(
             v1.fs_requests,
             cm_m.commit_fs_requests + open_m.open_fs_requests
         );
         assert_eq!(v1.total_compressed_draws, open_m.total_compressed_draws);
         assert_eq!(v1.total_shift_bits, open_m.total_shift_bits);
-        assert_eq!(v1.merkle_total_nodes, v2.merkle_total_nodes);
-        assert_eq!(v1.merkle_total_perms, v2.merkle_total_perms);
 
         // 3. Exact zero-framing byte count and analytic draw counts.
-        let mut expected_proof_bytes = (1usize << plan.z) * E::BYTES;
+        let eb = ext_bytes::<E>();
+        let mut expected_proof_bytes = (1usize << plan.z) * eb;
         for (i, step) in plan.steps.iter().enumerate() {
             if i > 0 {
-                expected_proof_bytes += 32 + E::BYTES * step.h;
+                expected_proof_bytes += 32 + eb * step.h;
             }
-            expected_proof_bytes += step.b * (2 + step.h + 2 * step.c) * E::BYTES;
-            let leaf_elem_bytes = if i == 0 { F::BYTES } else { E::BYTES };
+            expected_proof_bytes += step.b * (2 + step.h + 2 * step.c) * eb;
+            let leaf_elem_bytes = if i == 0 { BASE_BYTES } else { eb };
             expected_proof_bytes += v1.unique_leaves_per_block[i] * step.width() * leaf_elem_bytes;
             expected_proof_bytes += v1.siblings_per_block[i] * 32;
         }
@@ -217,30 +216,26 @@ fn tamper_and_parse_rejection() {
     let cm_bytes = cm.to_bytes();
     let (proof, proof_bytes, _) = open::<Sha3Backend>(&cm, &st, &z, y).unwrap();
 
-    verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &proof_bytes, false).unwrap();
+    verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &proof_bytes).unwrap();
 
     // Wrong evaluation, tampered root, and non-canonical commitment limb.
-    assert!(
-        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y + K::ONE, &proof_bytes, false).is_err()
-    );
+    assert!(verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y + K::ONE, &proof_bytes).is_err());
 
     let mut bad_cm = cm_bytes.clone();
     bad_cm[0] ^= 0x01;
-    assert!(verify_bytes::<Sha3Backend>(&plan, &bad_cm, &z, y, &proof_bytes, false).is_err());
+    assert!(verify_bytes::<Sha3Backend>(&plan, &bad_cm, &z, y, &proof_bytes).is_err());
 
     let mut noncanon_cm = cm_bytes.clone();
     noncanon_cm[32..40].copy_from_slice(&GOLDILOCKS_P.to_le_bytes());
     assert!(matches!(
-        verify_bytes::<Sha3Backend>(&plan, &noncanon_cm, &z, y, &proof_bytes, false),
+        verify_bytes::<Sha3Backend>(&plan, &noncanon_cm, &z, y, &proof_bytes),
         Err(PcsError::Field(_))
     ));
 
     // Tampered terminal_g and non-canonical terminal_g limb.
     let mut bad_term = proof.clone();
     bad_term.terminal_g[0] += K::ONE;
-    assert!(
-        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_term.to_bytes(), false).is_err()
-    );
+    assert!(verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_term.to_bytes()).is_err());
 
     let mut noncanon_term = proof_bytes.clone();
     let term_offset: usize = plan
@@ -248,26 +243,25 @@ fn tamper_and_parse_rejection() {
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            usize::from(i > 0) * (32 + K::BYTES * s.h) + s.b * (2 + s.h + 2 * s.c) * K::BYTES
+            let kb = ext_bytes::<K>();
+            usize::from(i > 0) * (32 + kb * s.h) + s.b * (2 + s.h + 2 * s.c) * kb
         })
         .sum();
     noncanon_term[term_offset..term_offset + 8].copy_from_slice(&GOLDILOCKS_P.to_le_bytes());
     assert!(matches!(
-        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &noncanon_term, false),
+        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &noncanon_term),
         Err(PcsError::Field(_))
     ));
 
     // Tampered slope, trailing/truncated proof, tampered Merkle sibling, tampered sumcheck.
     let mut bad_slope = proof.clone();
     bad_slope.blocks[2].folds[1].slopes[0] += K::ONE;
-    assert!(
-        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_slope.to_bytes(), false).is_err()
-    );
+    assert!(verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_slope.to_bytes()).is_err());
 
     let mut long_proof = proof_bytes.clone();
     long_proof.push(0);
     assert!(matches!(
-        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &long_proof, false),
+        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &long_proof),
         Err(PcsError::ProofParseError(_))
     ));
     assert!(matches!(
@@ -276,8 +270,7 @@ fn tamper_and_parse_rejection() {
             &cm_bytes,
             &z,
             y,
-            &proof_bytes[..proof_bytes.len() - 1],
-            false
+            &proof_bytes[..proof_bytes.len() - 1]
         ),
         Err(PcsError::ProofParseError(_))
     ));
@@ -285,13 +278,13 @@ fn tamper_and_parse_rejection() {
     let mut bad_sib = proof_bytes.clone();
     *bad_sib.last_mut().unwrap() ^= 0x80;
     assert!(matches!(
-        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_sib, false),
+        verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_sib),
         Err(PcsError::MerkleVerificationFailed { .. })
     ));
 
     let mut bad_sc = proof_bytes.clone();
     bad_sc[0] ^= 0x01;
-    assert!(verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_sc, false).is_err());
+    assert!(verify_bytes::<Sha3Backend>(&plan, &cm_bytes, &z, y, &bad_sc).is_err());
 }
 
 #[test]
@@ -332,11 +325,7 @@ fn protocol_config_end_to_end_derived_schedules() {
         assert_eq!(proof.terminal_g.len(), 1usize << config.plan().z);
 
         let v1 = config.verify(&cm_bytes, &z, y, &proof_bytes).unwrap();
-        let v_par = config
-            .verify_with_parallel(&cm_bytes, &z, y, &proof_bytes, true)
-            .unwrap();
         assert_eq!(v1.final_link_hex, open_m.final_link_hex);
-        assert_eq!(v1.final_link_hex, v_par.final_link_hex);
         assert_eq!(
             v1.fs_requests,
             cm_m.commit_fs_requests + open_m.open_fs_requests

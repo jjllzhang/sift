@@ -1,6 +1,8 @@
 //! Sift opening prover (iterative folding, streaming rate-switching, and on-demand openings).
 
-use crate::algebra::field::{ExtField, F, K};
+use crate::algebra::field::{
+    ExtensionField, F, Goldilocks, K, PrimeCharacteristicRing, lerp, two_adic_root_of_unity,
+};
 use crate::algebra::ntt::{encode_and_build_merkle_k, eval_columns_k};
 use crate::algebra::poly::{
     add_scaled_eqs, add_scaled_pows, dot_col_f, dot_col_k, eq_table, fold_f_to_k, fold_k,
@@ -17,12 +19,12 @@ use crate::transcript::{MsgTag, StepTag, Transcript};
 use std::collections::HashMap;
 use std::time::Instant;
 
-enum CurMessage<'a, E: ExtField> {
+enum CurMessage<'a, E: ExtensionField<Goldilocks>> {
     Base(&'a [F]),
     Ext(Vec<E>),
 }
 
-enum OwnedTable<H: HashBackend, E: ExtField> {
+enum OwnedTable<H: HashBackend, E: ExtensionField<Goldilocks>> {
     Borrowed0,
     OwnedExt {
         /// Folded message `M^{(iota)}` of length `2^{d_iota}` (kept instead of the full table;
@@ -46,7 +48,7 @@ pub fn open<H: HashBackend>(
 
 /// Produce a Sift opening proof over extension field `E` (`K2` or `K3`) with direct terminal
 /// verification against explicit `terminal_g in E^{2^z}`.
-pub fn open_ext<H: HashBackend, E: ExtField>(
+pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     cm: &Commitment<E>,
     st: &ProverState<H, E>,
     z: &[E],
@@ -169,7 +171,7 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
                 let mut eq_terms: Vec<(E, &[E])> = Vec::with_capacity(step.c);
                 for m_idx in 0..step.c {
                     let (p0, p1) = fresh_pairs[m_idx];
-                    let y_m = E::lerp(p0, p1, beta);
+                    let y_m = lerp(p0, p1, beta);
                     eq_terms.push((g_pow, &fresh_points[m_idx]));
                     w_run += g_pow * y_m;
                     g_pow *= gamma;
@@ -198,7 +200,7 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
         };
 
         let log_n = step.log_n();
-        let omega_n = F::two_adic_root_of_unity(log_n as u32)?;
+        let omega_n = two_adic_root_of_unity(log_n as u32)?;
 
         if blk_idx + 1 < num_blocks {
             // Rate-switch sub-IOR: fix U^{(blk_idx+1)} and h_{blk_idx+1} before shift queries.
@@ -288,7 +290,7 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
             if !pow_accum.is_empty() {
                 let pow_terms: Vec<(E, F)> = pow_accum
                     .into_iter()
-                    .map(|(idx, coeff)| (coeff, omega_n.pow(idx as u64)))
+                    .map(|(idx, coeff)| (coeff, omega_n.exp_u64(idx as u64)))
                     .collect();
                 add_scaled_pows(&mut w_vec, &pow_terms);
             }
@@ -354,7 +356,7 @@ pub fn open_ext<H: HashBackend, E: ExtField>(
     unreachable!("plan.steps is non-empty")
 }
 
-fn extract_ext_opening_ondemand<H: HashBackend, E: ExtField>(
+fn extract_ext_opening_ondemand<H: HashBackend, E: ExtensionField<Goldilocks>>(
     message: &[E],
     b: usize,
     r: usize,
@@ -391,7 +393,7 @@ fn extract_ext_opening_ondemand<H: HashBackend, E: ExtField>(
     (columns, siblings)
 }
 
-fn extract_opening_only<H: HashBackend, E: ExtField>(
+fn extract_opening_only<H: HashBackend, E: ExtensionField<Goldilocks>>(
     cur_table: &OwnedTable<H, E>,
     table0: &[F],
     tree0: &MerkleTree<H>,
@@ -423,7 +425,7 @@ fn extract_opening_only<H: HashBackend, E: ExtField>(
     }
 }
 
-fn extract_opening_and_fold<H: HashBackend, E: ExtField>(
+fn extract_opening_and_fold<H: HashBackend, E: ExtensionField<Goldilocks>>(
     cur_table: &OwnedTable<H, E>,
     table0: &[F],
     tree0: &MerkleTree<H>,

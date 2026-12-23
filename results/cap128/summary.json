@@ -1,14 +1,14 @@
 {
-  "title": "Sift — Cap128 Benchmark Report",
-  "git_commit": "b3c61b90e40d7e0356b728065e53f8d0ac315879",
-  "git_tree": "eb391efd256115ef86d38c6a3ed764117f0aa17f",
-  "git_branch": "sift-33-cap128",
-  "provenance_note": "Benchmark records were generated from the recorded benchmark-run branch, commit, and tree; subsequent documentation, comment, or metadata-only updates leave protocol code and numeric records unchanged.",
+  "title": "Sift — Cap128 Benchmark Report (Plonky3 0.8 + AVX-512, 1T Verify)",
+  "git_commit": "197d9b72df53cfc8c644f8df43e10b7952022dc7",
+  "git_tree": "8488eee77a89933822b69e9956c8762e59a636f2",
+  "git_branch": "explore-benchmarks",
+  "provenance_note": "Benchmark records were generated from the Plonky3 0.8 + AVX-512 optimized working tree (16-way AVX-512 BLAKE3 + AVX-512 canonicalization, L3-aware Regime A/B cap <= 256 MiB, exact per-limb rejection sampling transcript, single-threaded cross-term SIMD verifier matching WHIR methodology, Plan::derive_auto prover_weight=10) built with RUSTFLAGS=\"-C target-cpu=native\" on top of the recorded base commit.",
   "rustc_version": "rustc 1.95.0 (59807616e 2026-04-14)",
   "cpu_model": "AMD EPYC 9754 128-Core Processor",
   "pow_bits": 0,
-  "security_target": "Pure interactive RBRKS >=100-bit summed local error (cap128 single-table <=128 GiB, F_{p^2}/F_{p^3}, PoW = 0, no MCA tail, direct terminal verification)",
-  "whir_comparison_note": "All cap128 measurements execute the full protocol with PoW = 0 and direct terminal verification; each repetition runs sequentially in an isolated process with fixed distinct seeds. No measured soundness is claimed.",
+  "security_target": "Pure interactive RBRKS >=100-bit summed local error (mem:128g single-table <=128 GiB, Plonky3 Goldilocks F_{p^2}/F_{p^3}, Plan::derive_auto prover_weight=10, PoW = 0, no MCA tail, direct terminal verification)",
+  "whir_comparison_note": "All cap128 measurements execute the full protocol with PoW = 0 and direct terminal verification, compiled with RUSTFLAGS=\"-C target-cpu=native\" (Plonky3 PackedGoldilocksAVX512 WIDTH=8 + 16-way AVX-512 BLAKE3 + L3-capped Regime A/B + exact per-limb rejection sampling + single-threaded cross-term SIMD verifier). Prover runs with 32 threads pinned to NUMA node 0 (taskset -c 0-31); verifier runs single-threaded (matching WHIR's verifier model) after dropping the prover thread pool. Each repetition runs sequentially in an isolated process with fixed distinct seeds. Steady-state verifier timings use 40 ms CPU warmup + 5 untimed warmups + median over 100 samples. No measured soundness is claimed.",
   "records": [
     {
       "config_name": "cap128_m20_r2_e2",
@@ -27,7 +27,7 @@
       "target": 102,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "1,11,15",
       "b_schedule": "3,5,4",
       "logn_schedule": "18,23,23",
@@ -42,67 +42,58 @@
       "analytic_peak_ext_table_mib": 4096.0,
       "analytic_compressed_draws": 365,
       "measured_commit_bytes": 576,
-      "measured_open_bytes_median": 97232,
-      "measured_total_bytes_median": 97808,
-      "measured_total_kib_median": 95.515625,
+      "measured_open_bytes_median": 97872,
+      "measured_total_bytes_median": 98448,
+      "measured_total_kib_median": 96.140625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 43.142070999999994,
-      "commit_encoding_ms": 21.53257,
-      "commit_merkle_ms": 8.578788000000001,
-      "commit_initial_eval_ms": 12.254098,
-      "open_total_ms": 2238.102526,
-      "open_folds_ms": 37.48757199999999,
-      "open_sumcheck_ms": 1.3337180000000002,
-      "open_reencoding_ms": 1536.163569,
-      "open_reencoding_ntt_ms": 1052.240051,
-      "open_reencoding_merkle_ms": 481.684311,
-      "open_reencoding_eval_ms": 0.819204,
-      "open_multiproof_ms": 228.193575,
-      "prover_commit_plus_open_ms": 2281.6535980000003,
-      "verify_1t_total_ms": 1.870651,
-      "verify_1t_parse_transcript_ms": 0.6962039999999999,
-      "verify_1t_merkle_ms": 0.540673,
-      "verify_1t_domain_ops_ms": 0.611233,
-      "verify_32t_total_ms": 2.910977,
-      "verify_32t_parse_transcript_ms": 1.071376,
-      "verify_32t_merkle_ms": 1.5334089999999998,
-      "verify_32t_domain_ops_ms": 0.580263,
-      "verify_merkle_nodes_median": 2439,
-      "verify_merkle_perms_median": 5053,
-      "verify_fs_hash_calls_median": 264,
-      "verify_fs_perms_median": 429,
-      "verify_total_hashes_median": 2703,
-      "verify_total_perms_median": 5482,
-      "verify_hashes_x1e3": 2.703,
-      "verify_perms_x1e3": 5.482,
-      "peak_rss_after_commit_mib": 40.19921875,
-      "peak_rss_total_mib": 6704.4296875,
+      "commit_total_ms": 17.846153,
+      "commit_encoding_ms": 10.986831,
+      "commit_merkle_ms": 2.929527,
+      "commit_initial_eval_ms": 3.998247,
+      "open_total_ms": 457.491553,
+      "open_folds_ms": 16.138969,
+      "open_sumcheck_ms": 1.1466119999999995,
+      "open_reencoding_ms": 381.131173,
+      "open_reencoding_ntt_ms": 237.92140094079852,
+      "open_reencoding_merkle_ms": 142.86772805920148,
+      "open_reencoding_eval_ms": 0.342044,
+      "open_multiproof_ms": 23.065772,
+      "prover_commit_plus_open_ms": 475.103852,
+      "verify_1t_total_ms": 0.33005799999999996,
+      "verify_1t_parse_transcript_ms": 0.0550805,
+      "verify_1t_merkle_ms": 0.101436,
+      "verify_1t_domain_ops_ms": 0.1722765,
+      "verify_merkle_nodes_median": 2459,
+      "verify_merkle_perms_median": 5093,
+      "verify_fs_hash_calls_median": 258,
+      "verify_fs_perms_median": 423,
+      "verify_total_hashes_median": 2717,
+      "verify_total_perms_median": 5516,
+      "verify_hashes_x1e3": 2.717,
+      "verify_perms_x1e3": 5.516,
+      "peak_rss_after_commit_mib": 41.1015625,
+      "peak_rss_total_mib": 708.671875,
       "raw_commit_ms": [
-        43.551072000000005,
-        43.142070999999994,
-        41.509113
+        14.890896,
+        18.335467,
+        17.846153
       ],
       "raw_open_ms": [
-        2238.102526,
-        2090.704908,
-        2249.0591520000003
+        459.50749,
+        456.768385,
+        457.491553
       ],
       "raw_verify_1t_ms": [
-        1.85302,
-        1.870651,
-        1.881
-      ],
-      "raw_verify_32t_ms": [
-        3.877882,
-        2.841746,
-        2.910977
+        0.33005799999999996,
+        0.3282735,
+        0.3334525
       ],
       "raw_total_bytes": [
-        97712,
-        97808,
-        98768
+        98032,
+        98448,
+        98544
       ],
       "raw_seeds": [
         5906189436655305217,
@@ -115,104 +106,89 @@
         576
       ],
       "raw_open_bytes": [
-        97136,
-        97232,
-        98192
+        97456,
+        97872,
+        97968
       ],
       "raw_commit_encoding_ms": [
-        21.53257,
-        22.602966,
-        20.221214
+        8.537858,
+        11.400984,
+        10.986831
       ],
       "raw_commit_merkle_ms": [
-        10.117246,
-        8.229626,
-        8.578788000000001
+        2.964917,
+        2.929527,
+        2.799566
       ],
       "raw_commit_initial_eval_ms": [
-        11.863446,
-        12.254098,
-        12.675111
+        3.3804109999999996,
+        3.998247,
+        4.040387
       ],
       "raw_open_folds_ms": [
-        35.69859,
-        37.48757199999999,
-        37.893820000000005
+        16.138969,
+        15.273721000000002,
+        17.351368000000008
       ],
       "raw_open_sumcheck_ms": [
-        1.375487,
-        1.260865,
-        1.3337180000000002
+        1.1027189999999998,
+        1.1647279999999995,
+        1.1466119999999995
       ],
       "raw_open_reencoding_ms": [
-        1536.163569,
-        1373.565586,
-        1537.035482
+        382.59818699999994,
+        381.131173,
+        379.3970389999999
       ],
       "raw_open_reencoding_ntt_ms": [
-        1052.240051,
-        922.53319,
-        1054.443246
+        237.6275747687082,
+        237.92140094079852,
+        239.4541759639597
       ],
       "raw_open_reencoding_merkle_ms": [
-        483.107563,
-        450.21319199999994,
-        481.684311
+        144.66882023129173,
+        142.86772805920148,
+        139.5908190360403
       ],
       "raw_open_reencoding_eval_ms": [
-        0.815955,
-        0.819204,
-        0.907925
+        0.301792,
+        0.342044,
+        0.352044
       ],
       "raw_open_multiproof_ms": [
-        224.592685,
-        228.28394000000003,
-        228.193575
+        22.875619,
+        23.070421,
+        23.065772
       ],
       "raw_prover_total_ms": [
-        2281.6535980000003,
-        2133.8469790000004,
-        2290.5682650000003
+        474.398386,
+        475.103852,
+        475.337706
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.692234,
-        0.6962039999999999,
-        0.715204
+        0.0555205,
+        0.054515,
+        0.0550805
       ],
       "raw_verify_1t_merkle_ms": [
-        0.536243,
-        0.545983,
-        0.540673
+        0.101436,
+        0.100961,
+        0.105501
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.611113,
-        0.615004,
-        0.611233
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.539239,
-        1.071376,
-        0.7268939999999999
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.5334089999999998,
-        1.194757,
-        1.589949
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.7783249999999999,
-        0.561063,
-        0.580263
+        0.1727065,
+        0.17189700000000002,
+        0.1722765
       ],
       "raw_peak_rss_after_commit_mib": [
-        40.734375,
-        40.14453125,
-        40.19921875
+        41.1015625,
+        41.38671875,
+        40.4296875
       ],
       "raw_peak_rss_total_mib": [
-        6704.4296875,
-        6698.44140625,
-        6711.59765625
+        708.390625,
+        708.671875,
+        711.86328125
       ],
       "raw_completeness_ok": [
         true,
@@ -242,12 +218,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.20212339368943,
+      "security_bits_analytic": 100.20212339368942,
       "ext_degree": 2,
       "target": 101,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "2,11,15",
       "b_schedule": "4,4,4",
       "logn_schedule": "18,23,23",
@@ -262,67 +238,58 @@
       "analytic_peak_ext_table_mib": 2048.0,
       "analytic_compressed_draws": 206,
       "measured_commit_bytes": 416,
-      "measured_open_bytes_median": 70176,
-      "measured_total_bytes_median": 70592,
-      "measured_total_kib_median": 68.9375,
+      "measured_open_bytes_median": 70368,
+      "measured_total_bytes_median": 70784,
+      "measured_total_kib_median": 69.125,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 38.404926,
-      "commit_encoding_ms": 21.392832,
-      "commit_merkle_ms": 8.064726,
-      "commit_initial_eval_ms": 7.936805,
-      "open_total_ms": 1717.091833,
-      "open_folds_ms": 34.516195,
-      "open_sumcheck_ms": 1.338638,
-      "open_reencoding_ms": 1214.5543819999998,
-      "open_reencoding_ntt_ms": 753.579798,
-      "open_reencoding_merkle_ms": 460.380211,
-      "open_reencoding_eval_ms": 0.594373,
-      "open_multiproof_ms": 225.868843,
-      "prover_commit_plus_open_ms": 1753.3718079999999,
-      "verify_1t_total_ms": 1.153626,
-      "verify_1t_parse_transcript_ms": 0.346742,
-      "verify_1t_merkle_ms": 0.353512,
-      "verify_1t_domain_ops_ms": 0.438302,
-      "verify_32t_total_ms": 1.617409,
-      "verify_32t_parse_transcript_ms": 0.344152,
-      "verify_32t_merkle_ms": 0.581403,
-      "verify_32t_domain_ops_ms": 0.523133,
-      "verify_merkle_nodes_median": 1603,
-      "verify_merkle_perms_median": 3379,
-      "verify_fs_hash_calls_median": 185,
-      "verify_fs_perms_median": 347,
-      "verify_total_hashes_median": 1788,
-      "verify_total_perms_median": 3726,
-      "verify_hashes_x1e3": 1.788,
-      "verify_perms_x1e3": 3.726,
-      "peak_rss_after_commit_mib": 60.0,
-      "peak_rss_total_mib": 4652.9609375,
+      "commit_total_ms": 19.476608,
+      "commit_encoding_ms": 13.857147,
+      "commit_merkle_ms": 3.074158,
+      "commit_initial_eval_ms": 2.330851,
+      "open_total_ms": 266.715469,
+      "open_folds_ms": 20.193657000000005,
+      "open_sumcheck_ms": 1.2279810000000004,
+      "open_reencoding_ms": 185.684187,
+      "open_reencoding_ntt_ms": 101.00408966014244,
+      "open_reencoding_merkle_ms": 84.28779234452479,
+      "open_reencoding_eval_ms": 0.280072,
+      "open_multiproof_ms": 23.312162,
+      "prover_commit_plus_open_ms": 286.363798,
+      "verify_1t_total_ms": 0.2450275,
+      "verify_1t_parse_transcript_ms": 0.049721,
+      "verify_1t_merkle_ms": 0.0727805,
+      "verify_1t_domain_ops_ms": 0.1215615,
+      "verify_merkle_nodes_median": 1609,
+      "verify_merkle_perms_median": 3391,
+      "verify_fs_hash_calls_median": 178,
+      "verify_fs_perms_median": 340,
+      "verify_total_hashes_median": 1787,
+      "verify_total_perms_median": 3731,
+      "verify_hashes_x1e3": 1.787,
+      "verify_perms_x1e3": 3.731,
+      "peak_rss_after_commit_mib": 56.234375,
+      "peak_rss_total_mib": 640.734375,
       "raw_commit_ms": [
-        38.404926,
-        36.279975,
-        38.876371
+        19.134464,
+        19.648329,
+        19.476608
       ],
       "raw_open_ms": [
-        1655.868384,
-        1717.091833,
-        1742.09079
+        264.384797,
+        266.715469,
+        268.939679
       ],
       "raw_verify_1t_ms": [
-        1.153626,
-        1.153596,
-        1.156587
-      ],
-      "raw_verify_32t_ms": [
-        1.444209,
-        1.617409,
-        1.62196
+        0.2440825,
+        0.2450275,
+        0.246212
       ],
       "raw_total_bytes": [
-        70816,
-        70592,
-        70592
+        70528,
+        70944,
+        70784
       ],
       "raw_seeds": [
         5906189436655370753,
@@ -335,104 +302,89 @@
         416
       ],
       "raw_open_bytes": [
-        70400,
-        70176,
-        70176
+        70112,
+        70528,
+        70368
       ],
       "raw_commit_encoding_ms": [
-        22.038564,
-        20.565056,
-        21.392832
+        13.742456,
+        13.857147,
+        14.066349
       ],
       "raw_commit_merkle_ms": [
-        7.941155,
-        8.064726,
-        9.502224
+        3.074158,
+        3.109338,
+        3.069558
       ],
       "raw_commit_initial_eval_ms": [
-        8.393927000000001,
-        7.623193,
-        7.936805
+        2.312211,
+        2.6592439999999997,
+        2.330851
       ],
       "raw_open_folds_ms": [
-        33.97950999999999,
-        36.130076,
-        34.516195
+        17.935992,
+        20.193657000000005,
+        22.753670999999997
       ],
       "raw_open_sumcheck_ms": [
-        1.338638,
-        1.384627,
-        1.3076870000000005
+        1.3275620000000004,
+        1.2279810000000004,
+        1.131679
       ],
       "raw_open_reencoding_ms": [
-        1161.3403580000002,
-        1214.5543819999998,
-        1256.618596
+        185.704848,
+        185.247034,
+        185.684187
       ],
       "raw_open_reencoding_ntt_ms": [
-        747.011577,
-        753.579798,
-        770.42851
+        101.00408966014244,
+        100.83778036111607,
+        101.11632265547522
       ],
       "raw_open_reencoding_merkle_ms": [
-        413.746178,
-        460.380211,
-        485.464192
+        84.41581533985757,
+        84.13338063888395,
+        84.28779234452479
       ],
       "raw_open_reencoding_eval_ms": [
-        0.582603,
-        0.594373,
-        0.725894
+        0.284943,
+        0.275873,
+        0.280072
       ],
       "raw_open_multiproof_ms": [
-        228.596983,
-        225.868843,
-        218.333234
+        23.616076000000003,
+        23.312162,
+        23.242912000000004
       ],
       "raw_prover_total_ms": [
-        1694.27331,
-        1753.3718079999999,
-        1780.967161
+        283.519261,
+        286.363798,
+        288.416287
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.34384200000000004,
-        0.346742,
-        0.356492
+        0.0493155,
+        0.049721,
+        0.0497655
       ],
       "raw_verify_1t_merkle_ms": [
-        0.353512,
-        0.35532199999999997,
-        0.352802
+        0.0727805,
+        0.0726155,
+        0.07502600000000001
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.442752,
-        0.438302,
-        0.434183
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.328241,
-        0.344152,
-        0.742944
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.581403,
-        0.639364,
-        0.5079629999999999
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.523133,
-        0.6190530000000001,
-        0.34352200000000005
+        0.1215615,
+        0.1223465,
+        0.120796
       ],
       "raw_peak_rss_after_commit_mib": [
-        62.0,
-        56.41796875,
-        60.0
+        56.234375,
+        56.27734375,
+        56.14453125
       ],
       "raw_peak_rss_total_mib": [
-        4652.9609375,
-        4652.1953125,
-        4660.0078125
+        636.91015625,
+        641.63671875,
+        640.734375
       ],
       "raw_completeness_ok": [
         true,
@@ -452,7 +404,7 @@
     },
     {
       "config_name": "cap128_m20_r8_e2",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -467,7 +419,7 @@
       "target": 101,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "3,11,15",
       "b_schedule": "4,4,4",
       "logn_schedule": "19,23,23",
@@ -482,66 +434,57 @@
       "analytic_peak_ext_table_mib": 2048.0,
       "analytic_compressed_draws": 152,
       "measured_commit_bytes": 320,
-      "measured_open_bytes_median": 61184,
-      "measured_total_bytes_median": 61504,
-      "measured_total_kib_median": 60.0625,
+      "measured_open_bytes_median": 61280,
+      "measured_total_bytes_median": 61600,
+      "measured_total_kib_median": 60.15625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 57.129895,
-      "commit_encoding_ms": 35.069251,
-      "commit_merkle_ms": 14.568032,
-      "commit_initial_eval_ms": 5.771826,
-      "open_total_ms": 1674.053883,
-      "open_folds_ms": 31.077032999999997,
-      "open_sumcheck_ms": 1.2932040000000005,
-      "open_reencoding_ms": 1177.529808,
-      "open_reencoding_ntt_ms": 747.7852700000001,
-      "open_reencoding_merkle_ms": 421.861942,
-      "open_reencoding_eval_ms": 0.585496,
-      "open_multiproof_ms": 223.827906,
-      "prover_commit_plus_open_ms": 1731.228858,
-      "verify_1t_total_ms": 0.95272,
-      "verify_1t_parse_transcript_ms": 0.26901200000000003,
-      "verify_1t_merkle_ms": 0.304873,
-      "verify_1t_domain_ops_ms": 0.363064,
-      "verify_32t_total_ms": 1.335513,
-      "verify_32t_parse_transcript_ms": 0.495055,
-      "verify_32t_merkle_ms": 0.544405,
-      "verify_32t_domain_ops_ms": 0.520365,
-      "verify_merkle_nodes_median": 1382,
-      "verify_merkle_perms_median": 2913,
-      "verify_fs_hash_calls_median": 156,
-      "verify_fs_perms_median": 312,
-      "verify_total_hashes_median": 1538,
-      "verify_total_perms_median": 3225,
-      "verify_hashes_x1e3": 1.538,
-      "verify_perms_x1e3": 3.225,
-      "peak_rss_after_commit_mib": 128.0,
-      "peak_rss_total_mib": 4693.76953125,
+      "commit_total_ms": 31.009364,
+      "commit_encoding_ms": 23.993789000000003,
+      "commit_merkle_ms": 4.908565,
+      "commit_initial_eval_ms": 1.766556,
+      "open_total_ms": 261.224648,
+      "open_folds_ms": 20.109425,
+      "open_sumcheck_ms": 1.147299,
+      "open_reencoding_ms": 182.74805200000003,
+      "open_reencoding_ntt_ms": 99.63441374762564,
+      "open_reencoding_merkle_ms": 82.80825425237437,
+      "open_reencoding_eval_ms": 0.305384,
+      "open_multiproof_ms": 23.207172,
+      "prover_commit_plus_open_ms": 294.037278,
+      "verify_1t_total_ms": 0.219272,
+      "verify_1t_parse_transcript_ms": 0.045435,
+      "verify_1t_merkle_ms": 0.0664955,
+      "verify_1t_domain_ops_ms": 0.1066705,
+      "verify_merkle_nodes_median": 1385,
+      "verify_merkle_perms_median": 2919,
+      "verify_fs_hash_calls_median": 149,
+      "verify_fs_perms_median": 305,
+      "verify_total_hashes_median": 1534,
+      "verify_total_perms_median": 3224,
+      "verify_hashes_x1e3": 1.534,
+      "verify_perms_x1e3": 3.224,
+      "peak_rss_after_commit_mib": 96.65625,
+      "peak_rss_total_mib": 680.65625,
       "raw_commit_ms": [
-        57.129895,
-        57.174975,
-        52.975445
+        31.009364,
+        30.373767,
+        32.812630000000006
       ],
       "raw_open_ms": [
-        1522.359437,
-        1674.053883,
-        1683.5086270000002
+        258.09673,
+        265.169645,
+        261.224648
       ],
       "raw_verify_1t_ms": [
-        0.95272,
-        0.940599,
-        0.95541
-      ],
-      "raw_verify_32t_ms": [
-        1.335513,
-        1.295403,
-        1.722517
+        0.219447,
+        0.218757,
+        0.219272
       ],
       "raw_total_bytes": [
-        61280,
-        61664,
+        61856,
+        61600,
         61504
       ],
       "raw_seeds": [
@@ -555,104 +498,89 @@
         320
       ],
       "raw_open_bytes": [
-        60960,
-        61344,
+        61536,
+        61280,
         61184
       ],
       "raw_commit_encoding_ms": [
-        38.169991,
-        35.069251,
-        32.612077000000006
+        23.993789000000003,
+        23.839108,
+        26.016798
       ],
       "raw_commit_merkle_ms": [
-        13.930705,
-        15.890624,
-        14.568032
+        5.234518,
+        4.783672999999999,
+        4.908565
       ],
       "raw_commit_initial_eval_ms": [
-        4.994989,
-        6.17391,
-        5.771826
+        1.766556,
+        1.735165,
+        1.875587
       ],
       "raw_open_folds_ms": [
-        28.173254999999997,
-        31.657016,
-        31.077032999999997
+        17.304398,
+        20.109425,
+        20.561717
       ],
       "raw_open_sumcheck_ms": [
-        1.2729099999999998,
-        1.298144,
-        1.2932040000000005
+        1.1498219999999997,
+        1.147299,
+        1.146381
       ],
       "raw_open_reencoding_ms": [
-        1028.272145,
-        1177.529808,
-        1194.494323
+        180.16653800000003,
+        185.952008,
+        182.74805200000003
       ],
       "raw_open_reencoding_ntt_ms": [
-        654.3702410000001,
-        755.0823700000001,
-        747.7852700000001
+        97.86471271643438,
+        101.26337146056557,
+        99.63441374762564
       ],
       "raw_open_reencoding_merkle_ms": [
-        373.349879,
-        421.861942,
-        446.068297
+        81.98799128356563,
+        84.39820553943443,
+        82.80825425237437
       ],
       "raw_open_reencoding_eval_ms": [
-        0.552025,
-        0.585496,
-        0.640756
+        0.313834,
+        0.290431,
+        0.305384
       ],
       "raw_open_multiproof_ms": [
-        223.827906,
-        229.811063,
-        220.002908
+        23.210702,
+        23.207172,
+        22.532675
       ],
       "raw_prover_total_ms": [
-        1579.489332,
-        1731.228858,
-        1736.4840720000002
+        289.106094,
+        295.543412,
+        294.037278
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.272692,
-        0.261173,
-        0.26901200000000003
+        0.0452155,
+        0.046075500000000005,
+        0.045435
       ],
       "raw_verify_1t_merkle_ms": [
-        0.303513,
-        0.306233,
-        0.304873
+        0.06719549999999999,
+        0.0662205,
+        0.0664955
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.363064,
-        0.360153,
-        0.368564
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.239062,
-        0.5386949999999999,
-        0.495055
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.563306,
-        0.391584,
-        0.544405
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.520365,
-        0.340974,
-        0.654246
+        0.1066705,
+        0.106161,
+        0.106916
       ],
       "raw_peak_rss_after_commit_mib": [
-        128.0,
-        126.0,
-        132.0
+        96.43359375,
+        96.65625,
+        96.88671875
       ],
       "raw_peak_rss_total_mib": [
-        4684.4609375,
-        4693.76953125,
-        4696.46875
+        683.12890625,
+        680.65625,
+        673.296875
       ],
       "raw_completeness_ok": [
         true,
@@ -672,7 +600,7 @@
     },
     {
       "config_name": "cap128_m20_r16_e2",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -687,7 +615,7 @@
       "target": 100,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "4,11,15",
       "b_schedule": "4,4,4",
       "logn_schedule": "20,23,23",
@@ -702,67 +630,58 @@
       "analytic_peak_ext_table_mib": 2048.0,
       "analytic_compressed_draws": 119,
       "measured_commit_bytes": 336,
-      "measured_open_bytes_median": 56128,
-      "measured_total_bytes_median": 56464,
-      "measured_total_kib_median": 55.140625,
+      "measured_open_bytes_median": 56000,
+      "measured_total_bytes_median": 56336,
+      "measured_total_kib_median": 55.015625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 94.931693,
-      "commit_encoding_ms": 65.230334,
-      "commit_merkle_ms": 25.849541,
-      "commit_initial_eval_ms": 5.397123000000001,
-      "open_total_ms": 1667.701837,
-      "open_folds_ms": 29.552256,
-      "open_sumcheck_ms": 1.2421540000000004,
-      "open_reencoding_ms": 1175.731912,
-      "open_reencoding_ntt_ms": 747.315346,
-      "open_reencoding_merkle_ms": 427.79081899999994,
-      "open_reencoding_eval_ms": 0.616485,
-      "open_multiproof_ms": 225.507563,
-      "prover_commit_plus_open_ms": 1762.361777,
-      "verify_1t_total_ms": 0.838908,
-      "verify_1t_parse_transcript_ms": 0.210892,
-      "verify_1t_merkle_ms": 0.278593,
-      "verify_1t_domain_ops_ms": 0.337983,
-      "verify_32t_total_ms": 1.341224,
-      "verify_32t_parse_transcript_ms": 0.206853,
-      "verify_32t_merkle_ms": 0.5258860000000001,
-      "verify_32t_domain_ops_ms": 0.456405,
-      "verify_merkle_nodes_median": 1248,
-      "verify_merkle_perms_median": 2632,
-      "verify_fs_hash_calls_median": 138,
-      "verify_fs_perms_median": 294,
-      "verify_total_hashes_median": 1386,
-      "verify_total_perms_median": 2926,
-      "verify_hashes_x1e3": 1.386,
-      "verify_perms_x1e3": 2.926,
-      "peak_rss_after_commit_mib": 258.0,
-      "peak_rss_total_mib": 4773.46875,
+      "commit_total_ms": 51.961895,
+      "commit_encoding_ms": 42.862162000000005,
+      "commit_merkle_ms": 7.435618,
+      "commit_initial_eval_ms": 1.7153660000000002,
+      "open_total_ms": 258.17947000000004,
+      "open_folds_ms": 16.444238999999996,
+      "open_sumcheck_ms": 1.182631,
+      "open_reencoding_ms": 186.381004,
+      "open_reencoding_ntt_ms": 101.4296140629004,
+      "open_reencoding_merkle_ms": 84.33182332330651,
+      "open_reencoding_eval_ms": 0.265753,
+      "open_multiproof_ms": 22.558237,
+      "prover_commit_plus_open_ms": 310.14136500000006,
+      "verify_1t_total_ms": 0.207872,
+      "verify_1t_parse_transcript_ms": 0.043910000000000005,
+      "verify_1t_merkle_ms": 0.06499550000000001,
+      "verify_1t_domain_ops_ms": 0.0988065,
+      "verify_merkle_nodes_median": 1244,
+      "verify_merkle_perms_median": 2624,
+      "verify_fs_hash_calls_median": 132,
+      "verify_fs_perms_median": 288,
+      "verify_total_hashes_median": 1376,
+      "verify_total_perms_median": 2912,
+      "verify_hashes_x1e3": 1.376,
+      "verify_perms_x1e3": 2.912,
+      "peak_rss_after_commit_mib": 176.79296875,
+      "peak_rss_total_mib": 763.37890625,
       "raw_commit_ms": [
-        102.379276,
-        94.65994,
-        94.931693
+        51.961895,
+        52.170687,
+        51.830013
       ],
       "raw_open_ms": [
-        1684.59218,
-        1667.701837,
-        1491.823488
+        258.17947000000004,
+        254.15476399999997,
+        260.162259
       ],
       "raw_verify_1t_ms": [
-        0.838908,
-        0.8379979999999999,
-        0.854478
-      ],
-      "raw_verify_32t_ms": [
-        1.537526,
-        1.341224,
-        1.035561
+        0.203517,
+        0.207872,
+        0.2085215
       ],
       "raw_total_bytes": [
-        56496,
-        56176,
-        56464
+        56144,
+        56336,
+        56560
       ],
       "raw_seeds": [
         5906189436655501825,
@@ -775,104 +694,89 @@
         336
       ],
       "raw_open_bytes": [
-        56160,
-        55840,
-        56128
+        55808,
+        56000,
+        56224
       ],
       "raw_commit_encoding_ms": [
-        65.832051,
-        63.379915999999994,
-        65.230334
+        42.862162000000005,
+        43.150684,
+        42.288066
       ],
       "raw_commit_merkle_ms": [
-        30.82244,
-        25.849541,
-        24.526498
+        7.378787,
+        7.435618,
+        7.66105
       ],
       "raw_commit_initial_eval_ms": [
-        5.696886,
-        5.397123000000001,
-        5.13883
+        1.7153660000000002,
+        1.575195,
+        1.875867
       ],
       "raw_open_folds_ms": [
-        30.698399,
-        29.552256,
-        27.61368
+        15.391749,
+        17.875823000000004,
+        16.444238999999996
       ],
       "raw_open_sumcheck_ms": [
-        1.2939630000000002,
-        1.2421540000000004,
-        1.2205720000000002
+        1.2677439999999998,
+        1.179741,
+        1.182631
       ],
       "raw_open_reencoding_ms": [
-        1193.672116,
-        1175.731912,
-        998.3564700000002
+        186.381004,
+        180.25276799999995,
+        186.553536
       ],
       "raw_open_reencoding_ntt_ms": [
-        749.948482,
-        747.315346,
-        628.9466970000001
+        101.7433676766935,
+        97.6212678255804,
+        101.4296140629004
       ],
       "raw_open_reencoding_merkle_ms": [
-        443.107149,
-        427.79081899999994,
-        368.852057
+        84.33182332330651,
+        82.3657471744196,
+        84.86129893709958
       ],
       "raw_open_reencoding_eval_ms": [
-        0.616485,
-        0.625747,
-        0.557716
+        0.305813,
+        0.265753,
+        0.262623
       ],
       "raw_open_multiproof_ms": [
-        223.668687,
-        228.45279,
-        225.507563
+        22.759838,
+        22.341475,
+        22.558237
       ],
       "raw_prover_total_ms": [
-        1786.9714560000002,
-        1762.361777,
-        1586.755181
+        310.14136500000006,
+        306.325451,
+        311.992272
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.203211,
-        0.210892,
-        0.217702
+        0.043621,
+        0.0440105,
+        0.043910000000000005
       ],
       "raw_verify_1t_merkle_ms": [
-        0.284952,
-        0.276212,
-        0.278593
+        0.060706,
+        0.06499550000000001,
+        0.06532550000000001
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.33749300000000004,
-        0.337983,
-        0.34479299999999996
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.429344,
-        0.206853,
-        0.188092
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.619816,
-        0.503104,
-        0.5258860000000001
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.456405,
-        0.616706,
-        0.30917199999999995
+        0.098866,
+        0.098111,
+        0.0988065
       ],
       "raw_peak_rss_after_commit_mib": [
-        258.0,
-        258.0,
-        258.0
+        176.79296875,
+        176.8515625,
+        176.60546875
       ],
       "raw_peak_rss_total_mib": [
-        4774.12109375,
-        4773.46875,
-        4770.26171875
+        763.37890625,
+        752.5546875,
+        768.46484375
       ],
       "raw_completeness_ok": [
         true,
@@ -891,7 +795,7 @@
       ]
     },
     {
-      "config_name": "cap128_m22_r2_e3",
+      "config_name": "cap128_m22_r2_e2",
       "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
@@ -902,197 +806,173 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.20227894819485,
-      "ext_degree": 3,
-      "target": 101,
-      "g": 106,
-      "z": 7,
-      "policy": "cap128",
-      "r_schedule": "1,13,17,21",
-      "b_schedule": "3,4,4,4",
-      "logn_schedule": "20,28,28,28",
-      "first_radius_pct": 38.04998397827149,
+      "security_bits_analytic": 100.02483034231824,
+      "ext_degree": 2,
+      "target": 102,
+      "g": 104,
+      "z": 8,
+      "policy": "mem:128g",
+      "r_schedule": "1,10,15",
+      "b_schedule": "4,5,5",
+      "logn_schedule": "19,23,23",
+      "first_radius_pct": 38.449859619140625,
       "seed": null,
-      "analytic_total_kib": 115.06018077661496,
-      "analytic_commit_bytes": 800,
-      "analytic_open_kib": 114.27893077661496,
-      "analytic_tree_nodes": 3009.6757934570996,
-      "analytic_tree_perms": 3085.6757917360155,
+      "analytic_total_kib": 116.72822636708425,
+      "analytic_commit_bytes": 1040,
+      "analytic_open_kib": 115.71260136708425,
+      "analytic_tree_nodes": 2583.8441209683447,
+      "analytic_tree_perms": 2834.823825885409,
       "analytic_init_table_mib": 64.0,
-      "analytic_peak_ext_table_mib": 98304.0,
-      "analytic_compressed_draws": 621,
-      "measured_commit_bytes": 800,
-      "measured_open_bytes_median": 117224,
-      "measured_total_bytes_median": 118024,
-      "measured_total_kib_median": 115.2578125,
+      "analytic_peak_ext_table_mib": 4096.0,
+      "analytic_compressed_draws": 761,
+      "measured_commit_bytes": 1040,
+      "measured_open_bytes_median": 119008,
+      "measured_total_bytes_median": 120048,
+      "measured_total_kib_median": 117.234375,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 160.42191499999998,
-      "commit_encoding_ms": 80.648533,
-      "commit_merkle_ms": 28.384928,
-      "commit_initial_eval_ms": 51.352639,
-      "open_total_ms": 88049.594823,
-      "open_folds_ms": 196.697693,
-      "open_sumcheck_ms": 6.419686,
-      "open_reencoding_ms": 59884.912709,
-      "open_reencoding_ntt_ms": 38116.07825,
-      "open_reencoding_merkle_ms": 21736.404347,
-      "open_reencoding_eval_ms": 2.995869,
-      "open_multiproof_ms": 9116.429505000002,
-      "prover_commit_plus_open_ms": 88210.016738,
-      "verify_1t_total_ms": 3.658959,
-      "verify_1t_parse_transcript_ms": 2.430576,
-      "verify_1t_merkle_ms": 0.639856,
-      "verify_1t_domain_ops_ms": 0.549694,
-      "verify_32t_total_ms": 7.120762,
-      "verify_32t_parse_transcript_ms": 5.086347,
-      "verify_32t_merkle_ms": 1.44175,
-      "verify_32t_domain_ops_ms": 0.619474,
-      "verify_merkle_nodes_median": 3016,
-      "verify_merkle_perms_median": 6222,
-      "verify_fs_hash_calls_median": 557,
-      "verify_fs_perms_median": 750,
-      "verify_total_hashes_median": 3573,
-      "verify_total_perms_median": 6972,
-      "verify_hashes_x1e3": 3.573,
-      "verify_perms_x1e3": 6.972,
-      "peak_rss_after_commit_mib": 180.0,
-      "peak_rss_total_mib": 213146.82421875,
+      "commit_total_ms": 52.192597,
+      "commit_encoding_ms": 27.35747,
+      "commit_merkle_ms": 5.556621000000001,
+      "commit_initial_eval_ms": 20.131544,
+      "open_total_ms": 1121.374254,
+      "open_folds_ms": 76.32812000000001,
+      "open_sumcheck_ms": 4.5426720000000005,
+      "open_reencoding_ms": 972.755855,
+      "open_reencoding_ntt_ms": 776.5655657476043,
+      "open_reencoding_merkle_ms": 198.7230316686664,
+      "open_reencoding_eval_ms": 0.539975,
+      "open_multiproof_ms": 30.200648,
+      "prover_commit_plus_open_ms": 1173.566851,
+      "verify_1t_total_ms": 0.3999184999999999,
+      "verify_1t_parse_transcript_ms": 0.077766,
+      "verify_1t_merkle_ms": 0.1062555,
+      "verify_1t_domain_ops_ms": 0.2160865,
+      "verify_merkle_nodes_median": 2600,
+      "verify_merkle_perms_median": 5591,
+      "verify_fs_hash_calls_median": 466,
+      "verify_fs_perms_median": 688,
+      "verify_total_hashes_median": 3066,
+      "verify_total_perms_median": 6279,
+      "verify_hashes_x1e3": 3.066,
+      "verify_perms_x1e3": 6.279,
+      "peak_rss_after_commit_mib": 121.4609375,
+      "peak_rss_total_mib": 930.54296875,
       "raw_commit_ms": [
-        160.42191499999998,
-        161.088066,
-        159.603998
+        52.192597,
+        53.286627,
+        51.991486
       ],
       "raw_open_ms": [
-        88049.594823,
-        87992.044259,
-        88151.97951199999
+        1121.374254,
+        1134.293733,
+        1111.246133
       ],
       "raw_verify_1t_ms": [
-        3.653874,
-        3.659927,
-        3.658959
-      ],
-      "raw_verify_32t_ms": [
-        8.017183000000001,
-        7.120762,
-        7.088587
+        0.4043685,
+        0.3999184999999999,
+        0.398834
       ],
       "raw_total_bytes": [
-        118024,
-        117032,
-        118312
+        119504,
+        120112,
+        120048
       ],
       "raw_seeds": [
-        5906189436688859905,
-        5906189436688859906,
-        5906189436688859907
+        5906189436688859649,
+        5906189436688859650,
+        5906189436688859651
       ],
       "raw_commit_bytes": [
-        800,
-        800,
-        800
+        1040,
+        1040,
+        1040
       ],
       "raw_open_bytes": [
-        117224,
-        116232,
-        117512
+        118464,
+        119072,
+        119008
       ],
       "raw_commit_encoding_ms": [
-        79.827455,
-        80.648533,
-        80.673966
+        27.35747,
+        27.37868,
+        24.869448
       ],
       "raw_commit_merkle_ms": [
-        29.970551,
-        28.384928,
-        27.503603
+        5.520721,
+        5.753012,
+        5.556621000000001
       ],
       "raw_commit_initial_eval_ms": [
-        50.587359,
-        52.015184,
-        51.352639
+        19.300867,
+        20.131544,
+        21.545387
       ],
       "raw_open_folds_ms": [
-        196.697693,
-        196.460881,
-        197.44149899999996
+        78.307546,
+        74.65873100000002,
+        76.32812000000001
       ],
       "raw_open_sumcheck_ms": [
-        6.330107000000001,
-        6.452384999999998,
-        6.419686
+        4.5426720000000005,
+        4.499811999999999,
+        4.607779999999999
       ],
       "raw_open_reencoding_ms": [
-        59846.18272,
-        59884.912709,
-        60003.320571
+        972.755855,
+        992.075632,
+        965.46397
       ],
       "raw_open_reencoding_ntt_ms": [
-        38106.782504,
-        38175.070922,
-        38116.07825
+        776.5655657476043,
+        782.1018061476683,
+        766.2009633313336
       ],
       "raw_open_reencoding_merkle_ms": [
-        21736.404347,
-        21706.610814,
-        21884.328148
+        195.6061742523958,
+        209.47229185233175,
+        198.7230316686664
       ],
       "raw_open_reencoding_eval_ms": [
-        2.995869,
-        3.2309729999999997,
-        2.914173
+        0.5841149999999999,
+        0.501534,
+        0.539975
       ],
       "raw_open_multiproof_ms": [
-        9182.849135,
-        9116.429505000002,
-        9095.944291
+        30.200648,
+        29.54857,
+        30.260637
       ],
       "raw_prover_total_ms": [
-        88210.016738,
-        88153.132325,
-        88311.58351
+        1173.566851,
+        1187.58036,
+        1163.237619
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        2.430576,
-        2.438988,
-        2.429239
+        0.0799405,
+        0.07729549999999999,
+        0.077766
       ],
       "raw_verify_1t_merkle_ms": [
-        0.6454139999999999,
-        0.638305,
-        0.639856
+        0.106481,
+        0.1062555,
+        0.105856
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.549253,
-        0.549694,
-        0.557654
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        5.433516,
-        5.086347,
-        5.07348
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.929462,
-        1.44175,
-        1.354191
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.619474,
-        0.5583539999999999,
-        0.624685
+        0.217197,
+        0.2160865,
+        0.21480700000000005
       ],
       "raw_peak_rss_after_commit_mib": [
-        180.0,
-        178.0,
-        186.0
+        121.97265625,
+        121.390625,
+        121.4609375
       ],
       "raw_peak_rss_total_mib": [
-        213146.82421875,
-        213149.74609375,
-        213145.1171875
+        930.171875,
+        930.54296875,
+        933.8359375
       ],
       "raw_completeness_ok": [
         true,
@@ -1122,12 +1002,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.00979665158069,
+      "security_bits_analytic": 100.0097966515807,
       "ext_degree": 2,
       "target": 101,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "2,10,15",
       "b_schedule": "4,5,5",
       "logn_schedule": "20,23,23",
@@ -1142,67 +1022,58 @@
       "analytic_peak_ext_table_mib": 4096.0,
       "analytic_compressed_draws": 172,
       "measured_commit_bytes": 448,
-      "measured_open_bytes_median": 85984,
-      "measured_total_bytes_median": 86432,
-      "measured_total_kib_median": 84.40625,
+      "measured_open_bytes_median": 86496,
+      "measured_total_bytes_median": 86944,
+      "measured_total_kib_median": 84.90625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 132.577306,
-      "commit_encoding_ms": 79.59689,
-      "commit_merkle_ms": 27.582802,
-      "commit_initial_eval_ms": 25.358224,
-      "open_total_ms": 2753.5040679999997,
-      "open_folds_ms": 104.148297,
-      "open_sumcheck_ms": 3.59984,
-      "open_reencoding_ms": 1763.2546370000002,
-      "open_reencoding_ntt_ms": 1231.925584,
-      "open_reencoding_merkle_ms": 530.0619240000001,
-      "open_reencoding_eval_ms": 1.279789,
-      "open_multiproof_ms": 427.091087,
-      "prover_commit_plus_open_ms": 2886.081374,
-      "verify_1t_total_ms": 1.200029,
-      "verify_1t_parse_transcript_ms": 0.307772,
-      "verify_1t_merkle_ms": 0.407363,
-      "verify_1t_domain_ops_ms": 0.468563,
-      "verify_32t_total_ms": 1.272851,
-      "verify_32t_parse_transcript_ms": 0.295433,
-      "verify_32t_merkle_ms": 0.471564,
-      "verify_32t_domain_ops_ms": 0.427284,
-      "verify_merkle_nodes_median": 1786,
-      "verify_merkle_perms_median": 3891,
-      "verify_fs_hash_calls_median": 173,
-      "verify_fs_perms_median": 345,
-      "verify_total_hashes_median": 1959,
-      "verify_total_perms_median": 4236,
-      "verify_hashes_x1e3": 1.959,
-      "verify_perms_x1e3": 4.236,
-      "peak_rss_after_commit_mib": 300.0,
-      "peak_rss_total_mib": 8899.4375,
+      "commit_total_ms": 60.837487,
+      "commit_encoding_ms": 45.966221,
+      "commit_merkle_ms": 7.561459,
+      "commit_initial_eval_ms": 7.314057,
+      "open_total_ms": 1117.806744,
+      "open_folds_ms": 53.92757400000001,
+      "open_sumcheck_ms": 4.693582999999999,
+      "open_reencoding_ms": 984.921689,
+      "open_reencoding_ntt_ms": 788.2077083973276,
+      "open_reencoding_merkle_ms": 196.1120356026724,
+      "open_reencoding_eval_ms": 0.572385,
+      "open_multiproof_ms": 30.262928,
+      "prover_commit_plus_open_ms": 1178.644231,
+      "verify_1t_total_ms": 0.268833,
+      "verify_1t_parse_transcript_ms": 0.05313,
+      "verify_1t_merkle_ms": 0.07951050000000001,
+      "verify_1t_domain_ops_ms": 0.1362665,
+      "verify_merkle_nodes_median": 1802,
+      "verify_merkle_perms_median": 3923,
+      "verify_fs_hash_calls_median": 166,
+      "verify_fs_perms_median": 338,
+      "verify_total_hashes_median": 1968,
+      "verify_total_perms_median": 4261,
+      "verify_hashes_x1e3": 1.968,
+      "verify_perms_x1e3": 4.261,
+      "peak_rss_after_commit_mib": 200.8359375,
+      "peak_rss_total_mib": 1007.30859375,
       "raw_commit_ms": [
-        132.577306,
-        125.673483,
-        138.68409
+        63.520641000000005,
+        60.837487,
+        59.598045
       ],
       "raw_open_ms": [
-        2753.5040679999997,
-        2678.556258,
-        3051.72007
+        1099.128613,
+        1117.806744,
+        1121.60867
       ],
       "raw_verify_1t_ms": [
-        1.200029,
-        1.20191,
-        1.191859
-      ],
-      "raw_verify_32t_ms": [
-        1.619223,
-        1.162759,
-        1.272851
+        0.2713175,
+        0.268833,
+        0.26801200000000003
       ],
       "raw_total_bytes": [
-        86816,
-        86080,
-        86432
+        86496,
+        87296,
+        86944
       ],
       "raw_seeds": [
         5906189436688925185,
@@ -1215,104 +1086,89 @@
         448
       ],
       "raw_open_bytes": [
-        86368,
-        85632,
-        85984
+        86048,
+        86848,
+        86496
       ],
       "raw_commit_encoding_ms": [
-        79.59689,
-        79.224369,
-        83.738546
+        47.496185,
+        45.966221,
+        45.008591
       ],
       "raw_commit_merkle_ms": [
-        27.582802,
-        24.653498,
-        28.006037000000003
+        8.005893,
+        7.561459,
+        7.268637
       ],
       "raw_commit_initial_eval_ms": [
-        25.358224,
-        21.764506,
-        26.912967
+        8.011512999999999,
+        7.296017,
+        7.314057
       ],
       "raw_open_folds_ms": [
-        104.148297,
-        94.948955,
-        109.78724900000005
+        53.92757400000001,
+        61.460943,
+        52.862145000000005
       ],
       "raw_open_sumcheck_ms": [
-        3.59984,
-        3.229063,
-        3.6527159999999994
+        4.665972,
+        4.712002,
+        4.693582999999999
       ],
       "raw_open_reencoding_ms": [
-        1763.2546370000002,
-        1692.989325,
-        2057.633258
+        977.960226,
+        984.921689,
+        998.340101
       ],
       "raw_open_reencoding_ntt_ms": [
-        1231.925584,
-        1161.660912,
-        1447.052702
+        779.5889058931483,
+        788.2077083973276,
+        801.9171655322466
       ],
       "raw_open_reencoding_merkle_ms": [
-        530.0619240000001,
-        530.048624,
-        602.990535
+        197.84881510685176,
+        196.1120356026724,
+        195.8505504677534
       ],
       "raw_open_reencoding_eval_ms": [
-        1.2671290000000002,
-        1.279789,
-        7.590021
+        0.522505,
+        0.6019450000000001,
+        0.572385
       ],
       "raw_open_multiproof_ms": [
-        426.485072,
-        430.00609,
-        427.091087
+        30.262928,
+        30.565761,
+        30.236476
       ],
       "raw_prover_total_ms": [
-        2886.081374,
-        2804.229741,
-        3190.40416
+        1162.6492540000002,
+        1178.644231,
+        1181.206715
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.307772,
-        0.30689299999999997,
-        0.307793
+        0.053911,
+        0.052951,
+        0.05313
       ],
       "raw_verify_1t_merkle_ms": [
-        0.409904,
-        0.407363,
-        0.407304
+        0.080511,
+        0.07951050000000001,
+        0.077781
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.468563,
-        0.474204,
-        0.463783
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.29541300000000004,
-        0.295433,
-        0.339733
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.471564,
-        0.457913,
-        0.491484
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.839636,
-        0.396524,
-        0.427284
+        0.1362665,
+        0.1360265,
+        0.136766
       ],
       "raw_peak_rss_after_commit_mib": [
-        300.0,
-        296.0,
-        304.0
+        200.8359375,
+        200.8671875,
+        200.6875
       ],
       "raw_peak_rss_total_mib": [
-        8899.4375,
-        8895.51953125,
-        8903.38671875
+        1006.93359375,
+        1010.3203125,
+        1007.30859375
       ],
       "raw_completeness_ok": [
         true,
@@ -1332,7 +1188,7 @@
     },
     {
       "config_name": "cap128_m22_r8_e2",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -1347,7 +1203,7 @@
       "target": 101,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "3,11,15",
       "b_schedule": "5,5,4",
       "logn_schedule": "20,23,23",
@@ -1362,66 +1218,57 @@
       "analytic_peak_ext_table_mib": 4096.0,
       "analytic_compressed_draws": 131,
       "measured_commit_bytes": 352,
-      "measured_open_bytes_median": 74992,
-      "measured_total_bytes_median": 75344,
-      "measured_total_kib_median": 73.578125,
+      "measured_open_bytes_median": 74928,
+      "measured_total_bytes_median": 75280,
+      "measured_total_kib_median": 73.515625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 177.83257,
-      "commit_encoding_ms": 124.030816,
-      "commit_merkle_ms": 32.228313,
-      "commit_initial_eval_ms": 19.643111,
-      "open_total_ms": 2323.1890630000003,
-      "open_folds_ms": 96.221286,
-      "open_sumcheck_ms": 3.739157000000001,
-      "open_reencoding_ms": 1549.4001540000002,
-      "open_reencoding_ntt_ms": 1059.069082,
-      "open_reencoding_merkle_ms": 472.151793,
-      "open_reencoding_eval_ms": 0.859699,
-      "open_multiproof_ms": 228.014498,
-      "prover_commit_plus_open_ms": 2501.0216330000003,
-      "verify_1t_total_ms": 0.99614,
-      "verify_1t_parse_transcript_ms": 0.24700299999999997,
-      "verify_1t_merkle_ms": 0.33498300000000003,
-      "verify_1t_domain_ops_ms": 0.4010129999999999,
-      "verify_32t_total_ms": 1.126402,
-      "verify_32t_parse_transcript_ms": 0.238652,
-      "verify_32t_merkle_ms": 0.515595,
-      "verify_32t_domain_ops_ms": 0.435764,
-      "verify_merkle_nodes_median": 1435,
-      "verify_merkle_perms_median": 3195,
-      "verify_fs_hash_calls_median": 156,
-      "verify_fs_perms_median": 326,
-      "verify_total_hashes_median": 1591,
-      "verify_total_perms_median": 3521,
-      "verify_hashes_x1e3": 1.591,
-      "verify_perms_x1e3": 3.521,
-      "peak_rss_after_commit_mib": 560.0,
-      "peak_rss_total_mib": 6979.37890625,
+      "commit_total_ms": 98.747544,
+      "commit_encoding_ms": 84.29767100000001,
+      "commit_merkle_ms": 9.493456,
+      "commit_initial_eval_ms": 4.870605,
+      "open_total_ms": 487.763082,
+      "open_folds_ms": 46.016541,
+      "open_sumcheck_ms": 4.572181999999999,
+      "open_reencoding_ms": 382.146276,
+      "open_reencoding_ntt_ms": 244.45261574232697,
+      "open_reencoding_merkle_ms": 137.32863625767308,
+      "open_reencoding_eval_ms": 0.346544,
+      "open_multiproof_ms": 22.482586,
+      "prover_commit_plus_open_ms": 588.613434,
+      "verify_1t_total_ms": 0.2402875,
+      "verify_1t_parse_transcript_ms": 0.0523105,
+      "verify_1t_merkle_ms": 0.07292599999999999,
+      "verify_1t_domain_ops_ms": 0.1140955,
+      "verify_merkle_nodes_median": 1433,
+      "verify_merkle_perms_median": 3191,
+      "verify_fs_hash_calls_median": 148,
+      "verify_fs_perms_median": 318,
+      "verify_total_hashes_median": 1581,
+      "verify_total_perms_median": 3509,
+      "verify_hashes_x1e3": 1.581,
+      "verify_perms_x1e3": 3.509,
+      "peak_rss_after_commit_mib": 329.0546875,
+      "peak_rss_total_mib": 974.05859375,
       "raw_commit_ms": [
-        179.335025,
-        174.70563,
-        177.83257
+        100.850352,
+        98.747544,
+        98.39216
       ],
       "raw_open_ms": [
-        2246.778733,
-        2341.564029,
-        2323.1890630000003
+        487.763082,
+        492.055752,
+        480.558657
       ],
       "raw_verify_1t_ms": [
-        0.99614,
-        0.980319,
-        0.99677
-      ],
-      "raw_verify_32t_ms": [
-        1.126402,
-        1.103181,
-        1.655326
+        0.2416275,
+        0.2402875,
+        0.23867699999999997
       ],
       "raw_total_bytes": [
-        75344,
-        75664,
+        75088,
+        75280,
         75344
       ],
       "raw_seeds": [
@@ -1435,104 +1282,89 @@
         352
       ],
       "raw_open_bytes": [
-        74992,
-        75312,
+        74736,
+        74928,
         74992
       ],
       "raw_commit_encoding_ms": [
-        127.49917,
-        122.850305,
-        124.030816
+        86.44646999999999,
+        84.19888,
+        84.29767100000001
       ],
       "raw_commit_merkle_ms": [
-        32.228313,
-        32.185503,
-        33.85783
+        9.493456,
+        9.664718,
+        9.217555
       ],
       "raw_commit_initial_eval_ms": [
-        19.55113,
-        19.643111,
-        19.902293
+        4.902414,
+        4.870605,
+        4.868354
       ],
       "raw_open_folds_ms": [
-        96.221286,
-        96.78258800000002,
-        96.103864
+        46.016541,
+        46.63217600000001,
+        44.65818499999999
       ],
       "raw_open_sumcheck_ms": [
-        3.672793,
-        3.739157000000001,
-        3.848538
+        4.573258,
+        4.511932000000001,
+        4.572181999999999
       ],
       "raw_open_reencoding_ms": [
-        1474.5389719999996,
-        1563.61572,
-        1549.4001540000002
+        382.146276,
+        384.748889,
+        375.720237
       ],
       "raw_open_reencoding_ntt_ms": [
-        1015.7972599999998,
-        1059.069082,
-        1076.388662
+        244.45261574232697,
+        245.76653687879,
+        239.8953677961727
       ],
       "raw_open_reencoding_merkle_ms": [
-        457.923234,
-        503.617229,
-        472.151793
+        137.32863625767308,
+        138.67887012121,
+        135.4783252038273
       ],
       "raw_open_reencoding_eval_ms": [
-        0.818478,
-        0.929409,
-        0.859699
+        0.365024,
+        0.30348200000000003,
+        0.346544
       ],
       "raw_open_multiproof_ms": [
-        228.014498,
-        227.764597,
-        230.823056
+        22.521825,
+        22.420166,
+        22.482586
       ],
       "raw_prover_total_ms": [
-        2426.113758,
-        2516.269659,
-        2501.0216330000003
+        588.613434,
+        590.803296,
+        578.950817
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.24700299999999997,
-        0.230712,
-        0.248003
+        0.0523105,
+        0.0529105,
+        0.052250500000000005
       ],
       "raw_verify_1t_merkle_ms": [
-        0.339343,
-        0.33498300000000003,
-        0.333843
+        0.074936,
+        0.07292599999999999,
+        0.071461
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.396264,
-        0.4010129999999999,
-        0.401454
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.238652,
-        0.220842,
-        0.24467199999999997
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.437054,
-        0.515595,
-        0.607386
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.435764,
-        0.355364,
-        0.788088
+        0.1137915,
+        0.1140955,
+        0.114646
       ],
       "raw_peak_rss_after_commit_mib": [
-        562.0,
-        558.0,
-        560.0
+        328.96875,
+        329.45703125,
+        329.0546875
       ],
       "raw_peak_rss_total_mib": [
-        6974.97265625,
-        6979.37890625,
-        6984.0625
+        979.56640625,
+        974.05859375,
+        973.29296875
       ],
       "raw_completeness_ok": [
         true,
@@ -1552,7 +1384,7 @@
     },
     {
       "config_name": "cap128_m22_r16_e2",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -1567,7 +1399,7 @@
       "target": 100,
       "g": 104,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "4,11,15",
       "b_schedule": "5,5,4",
       "logn_schedule": "21,23,23",
@@ -1582,67 +1414,58 @@
       "analytic_peak_ext_table_mib": 4096.0,
       "analytic_compressed_draws": 191,
       "measured_commit_bytes": 352,
-      "measured_open_bytes_median": 67856,
-      "measured_total_bytes_median": 68208,
-      "measured_total_kib_median": 66.609375,
+      "measured_open_bytes_median": 67824,
+      "measured_total_bytes_median": 68176,
+      "measured_total_kib_median": 66.578125,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 247.66345,
-      "commit_encoding_ms": 178.953431,
-      "commit_merkle_ms": 52.027186,
-      "commit_initial_eval_ms": 16.625542,
-      "open_total_ms": 2234.141411,
-      "open_folds_ms": 85.311721,
-      "open_sumcheck_ms": 3.291222,
-      "open_reencoding_ms": 1449.230762,
-      "open_reencoding_ntt_ms": 984.936484,
-      "open_reencoding_merkle_ms": 463.426829,
-      "open_reencoding_eval_ms": 0.852557,
-      "open_multiproof_ms": 230.515235,
-      "prover_commit_plus_open_ms": 2481.804861,
-      "verify_1t_total_ms": 1.00375,
-      "verify_1t_parse_transcript_ms": 0.320903,
-      "verify_1t_merkle_ms": 0.299743,
-      "verify_1t_domain_ops_ms": 0.369834,
-      "verify_32t_total_ms": 1.248732,
-      "verify_32t_parse_transcript_ms": 0.306573,
-      "verify_32t_merkle_ms": 0.435275,
-      "verify_32t_domain_ops_ms": 0.5598759999999999,
-      "verify_merkle_nodes_median": 1290,
-      "verify_merkle_perms_median": 2866,
-      "verify_fs_hash_calls_median": 186,
-      "verify_fs_perms_median": 356,
-      "verify_total_hashes_median": 1476,
-      "verify_total_perms_median": 3222,
-      "verify_hashes_x1e3": 1.476,
-      "verify_perms_x1e3": 3.222,
-      "peak_rss_after_commit_mib": 818.0,
-      "peak_rss_total_mib": 7266.6796875,
+      "commit_total_ms": 174.529447,
+      "commit_encoding_ms": 155.34235099999998,
+      "commit_merkle_ms": 14.919606,
+      "commit_initial_eval_ms": 4.2361889999999995,
+      "open_total_ms": 484.074799,
+      "open_folds_ms": 42.326063000000005,
+      "open_sumcheck_ms": 4.617627999999999,
+      "open_reencoding_ms": 384.449487,
+      "open_reencoding_ntt_ms": 243.26636369028523,
+      "open_reencoding_merkle_ms": 141.5236142832614,
+      "open_reencoding_eval_ms": 0.329873,
+      "open_multiproof_ms": 21.496806,
+      "prover_commit_plus_open_ms": 657.518696,
+      "verify_1t_total_ms": 0.226487,
+      "verify_1t_parse_transcript_ms": 0.0519205,
+      "verify_1t_merkle_ms": 0.0690855,
+      "verify_1t_domain_ops_ms": 0.105526,
+      "verify_merkle_nodes_median": 1289,
+      "verify_merkle_perms_median": 2864,
+      "verify_fs_hash_calls_median": 178,
+      "verify_fs_perms_median": 348,
+      "verify_total_hashes_median": 1467,
+      "verify_total_perms_median": 3212,
+      "verify_hashes_x1e3": 1.467,
+      "verify_perms_x1e3": 3.212,
+      "peak_rss_after_commit_mib": 617.546875,
+      "peak_rss_total_mib": 1265.66796875,
       "raw_commit_ms": [
-        247.66345,
-        234.459812,
-        267.261101
+        174.529447,
+        175.393925,
+        173.44389700000002
       ],
       "raw_open_ms": [
-        2234.141411,
-        2163.346735,
-        2304.467612
+        490.73715,
+        482.086411,
+        484.074799
       ],
       "raw_verify_1t_ms": [
-        1.00375,
-        1.001849,
-        1.0103
-      ],
-      "raw_verify_32t_ms": [
-        1.149812,
-        1.248732,
-        1.96305
+        0.228162,
+        0.2263915,
+        0.226487
       ],
       "raw_total_bytes": [
-        68208,
-        67984,
-        68464
+        68624,
+        68176,
+        67920
       ],
       "raw_seeds": [
         5906189436689056257,
@@ -1655,104 +1478,89 @@
         352
       ],
       "raw_open_bytes": [
-        67856,
-        67632,
-        68112
+        68272,
+        67824,
+        67568
       ],
       "raw_commit_encoding_ms": [
-        178.953431,
-        169.924713,
-        185.129822
+        155.34235099999998,
+        156.85855600000002,
+        154.254571
       ],
       "raw_commit_merkle_ms": [
-        52.027186,
-        48.722934,
-        62.367147
+        14.919606,
+        14.674414,
+        14.946887
       ],
       "raw_commit_initial_eval_ms": [
-        16.625542,
-        15.780913,
-        19.727642
+        4.248709,
+        3.831715,
+        4.2361889999999995
       ],
       "raw_open_folds_ms": [
-        85.311721,
-        82.981697,
-        96.747473
+        42.876795,
+        41.179097,
+        42.326063000000005
       ],
       "raw_open_sumcheck_ms": [
-        3.291222,
-        3.186181,
-        3.659846
+        4.617627999999999,
+        4.604463,
+        4.663472999999998
       ],
       "raw_open_reencoding_ms": [
-        1449.230762,
-        1402.48521,
-        1524.983864
+        391.1036079999999,
+        383.424169,
+        384.449487
       ],
       "raw_open_reencoding_ntt_ms": [
-        984.936484,
-        944.690664,
-        1040.820801
+        249.27478071673855,
+        243.26636369028523,
+        240.95819841564713
       ],
       "raw_open_reencoding_merkle_ms": [
-        463.426829,
-        456.971788,
-        483.310506
+        141.5236142832614,
+        139.82793230971475,
+        143.1236955843529
       ],
       "raw_open_reencoding_eval_ms": [
-        0.867449,
-        0.822758,
-        0.852557
+        0.30521299999999996,
+        0.329873,
+        0.36759299999999995
       ],
       "raw_open_multiproof_ms": [
-        244.5701,
-        230.515235,
-        228.365522
+        21.412865000000004,
+        21.655349,
+        21.496806
       ],
       "raw_prover_total_ms": [
-        2481.804861,
-        2397.806547,
-        2571.728713
+        665.266597,
+        657.480336,
+        657.518696
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.32082299999999997,
-        0.327233,
-        0.320903
+        0.0520405,
+        0.0519205,
+        0.0516455
       ],
       "raw_verify_1t_merkle_ms": [
-        0.299743,
-        0.291233,
-        0.30234300000000003
+        0.0702905,
+        0.0690855,
+        0.0683455
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.369834,
-        0.369663,
-        0.372433
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.290783,
-        0.306573,
-        0.6300760000000001
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.435275,
-        0.366213,
-        0.661366
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.4122539999999999,
-        0.5598759999999999,
-        0.637696
+        0.105526,
+        0.1049905,
+        0.106166
       ],
       "raw_peak_rss_after_commit_mib": [
-        820.0,
-        818.0,
-        816.0
+        617.546875,
+        617.265625,
+        617.6328125
       ],
       "raw_peak_rss_total_mib": [
-        7269.640625,
-        7266.6796875,
-        7264.54296875
+        1268.8203125,
+        1261.7265625,
+        1265.66796875
       ],
       "raw_completeness_ok": [
         true,
@@ -1782,12 +1590,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.1729644144057,
+      "security_bits_analytic": 100.17296441440568,
       "ext_degree": 3,
       "target": 101,
       "g": 106,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "1,12,16,19",
       "b_schedule": "4,4,4,4",
       "logn_schedule": "21,28,28,27",
@@ -1802,67 +1610,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 293,
       "measured_commit_bytes": 848,
-      "measured_open_bytes_median": 138312,
-      "measured_total_bytes_median": 139160,
-      "measured_total_kib_median": 135.8984375,
+      "measured_open_bytes_median": 138664,
+      "measured_total_bytes_median": 139512,
+      "measured_total_kib_median": 136.2421875,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 442.443083,
-      "commit_encoding_ms": 207.797662,
-      "commit_merkle_ms": 49.945158000000006,
-      "commit_initial_eval_ms": 150.466122,
-      "open_total_ms": 77635.416935,
-      "open_folds_ms": 634.5074170000001,
-      "open_sumcheck_ms": 19.210458,
-      "open_reencoding_ms": 52756.579897,
-      "open_reencoding_ntt_ms": 34714.663892000004,
-      "open_reencoding_merkle_ms": 18000.545045,
-      "open_reencoding_eval_ms": 5.527029000000001,
-      "open_multiproof_ms": 4836.067462,
-      "prover_commit_plus_open_ms": 78096.201647,
-      "verify_1t_total_ms": 2.599662,
-      "verify_1t_parse_transcript_ms": 0.914928,
-      "verify_1t_merkle_ms": 0.706756,
-      "verify_1t_domain_ops_ms": 0.964009,
-      "verify_32t_total_ms": 4.835432,
-      "verify_32t_parse_transcript_ms": 1.884478,
-      "verify_32t_merkle_ms": 2.19199,
-      "verify_32t_domain_ops_ms": 0.7109660000000001,
-      "verify_merkle_nodes_median": 3219,
-      "verify_merkle_perms_median": 6790,
+      "commit_total_ms": 166.882937,
+      "commit_encoding_ms": 118.045761,
+      "commit_merkle_ms": 10.003981,
+      "commit_initial_eval_ms": 40.53551100000001,
+      "open_total_ms": 24147.106758,
+      "open_folds_ms": 289.86603099999996,
+      "open_sumcheck_ms": 23.610535,
+      "open_reencoding_ms": 22214.567046,
+      "open_reencoding_ntt_ms": 16012.46760360642,
+      "open_reencoding_merkle_ms": 6215.053978760785,
+      "open_reencoding_eval_ms": 1.641266,
+      "open_multiproof_ms": 630.253536,
+      "prover_commit_plus_open_ms": 24315.780623000002,
+      "verify_1t_total_ms": 0.5325300000000001,
+      "verify_1t_parse_transcript_ms": 0.07913049999999999,
+      "verify_1t_merkle_ms": 0.1324765,
+      "verify_1t_domain_ops_ms": 0.31908749999999997,
+      "verify_merkle_nodes_median": 3230,
+      "verify_merkle_perms_median": 6812,
       "verify_fs_hash_calls_median": 319,
       "verify_fs_perms_median": 584,
-      "verify_total_hashes_median": 3538,
-      "verify_total_perms_median": 7374,
-      "verify_hashes_x1e3": 3.538,
-      "verify_perms_x1e3": 7.374,
-      "peak_rss_after_commit_mib": 760.0,
-      "peak_rss_total_mib": 213484.69140625,
+      "verify_total_hashes_median": 3549,
+      "verify_total_perms_median": 7396,
+      "verify_hashes_x1e3": 3.549,
+      "verify_perms_x1e3": 7.396,
+      "peak_rss_after_commit_mib": 492.0,
+      "peak_rss_total_mib": 17022.14453125,
       "raw_commit_ms": [
-        382.446816,
-        442.443083,
-        460.784712
+        166.882937,
+        168.673865,
+        166.70778
       ],
       "raw_open_ms": [
-        77491.48134799999,
-        77718.65820600001,
-        77635.416935
+        24281.980263,
+        24147.106758,
+        24122.296237
       ],
       "raw_verify_1t_ms": [
-        2.599662,
-        2.595183,
-        2.6194949999999997
-      ],
-      "raw_verify_32t_ms": [
-        4.835432,
-        4.4755,
-        4.918806
+        0.5326649999999999,
+        0.5325300000000001,
+        0.5289445
       ],
       "raw_total_bytes": [
-        139256,
-        138072,
-        139160
+        139640,
+        139512,
+        138072
       ],
       "raw_seeds": [
         5906189436722414337,
@@ -1875,104 +1674,89 @@
         848
       ],
       "raw_open_bytes": [
-        138408,
-        137224,
-        138312
+        138792,
+        138664,
+        137224
       ],
       "raw_commit_encoding_ms": [
-        193.374146,
-        207.797662,
-        252.967824
+        118.045761,
+        118.264753,
+        116.127875
       ],
       "raw_commit_merkle_ms": [
-        41.546276,
-        49.945158000000006,
-        57.312405
+        10.003981,
+        9.860261,
+        10.019032
       ],
       "raw_commit_initial_eval_ms": [
-        147.47134400000002,
-        184.650163,
-        150.466122
+        38.806565,
+        40.53551100000001,
+        40.541642
       ],
       "raw_open_folds_ms": [
-        609.143089,
-        692.8128969999999,
-        634.5074170000001
+        289.974086,
+        288.875638,
+        289.86603099999996
       ],
       "raw_open_sumcheck_ms": [
-        19.210458,
-        22.045418999999992,
-        18.762807999999996
+        23.747095000000005,
+        23.610535,
+        23.413763999999997
       ],
       "raw_open_reencoding_ms": [
-        52617.732966,
-        52756.579897,
-        52924.835619
+        22337.495058999983,
+        22214.567046,
+        22191.90194700001
       ],
       "raw_open_reencoding_ntt_ms": [
-        34714.663892000004,
-        34750.784567,
-        34634.215826
+        16070.723805392894,
+        16012.46760360642,
+        15975.135261239224
       ],
       "raw_open_reencoding_merkle_ms": [
-        17897.444067,
-        18000.545045,
-        18285.092764
+        6265.129987607093,
+        6200.472198393581,
+        6215.053978760785
       ],
       "raw_open_reencoding_eval_ms": [
-        5.625007,
-        5.250285,
-        5.527029000000001
+        1.641266,
+        1.627244,
+        1.7127069999999998
       ],
       "raw_open_multiproof_ms": [
-        4863.592474,
-        4836.067462,
-        4782.237057
+        636.1806489999999,
+        630.253536,
+        629.4566720000001
       ],
       "raw_prover_total_ms": [
-        77873.92816399998,
-        78161.10128900001,
-        78096.201647
+        24448.8632,
+        24315.780623000002,
+        24289.004017
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.899088,
-        0.914928,
-        0.918209
+        0.08072599999999999,
+        0.07913049999999999,
+        0.07893599999999999
       ],
       "raw_verify_1t_merkle_ms": [
-        0.706756,
-        0.6962459999999999,
-        0.713967
+        0.1324765,
+        0.133351,
+        0.12996649999999998
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.965578,
-        0.957058,
-        0.964009
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.884006,
-        1.999428,
-        1.884478
-      ],
-      "raw_verify_32t_merkle_ms": [
-        2.206719,
-        1.732156,
-        2.19199
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.7109660000000001,
-        0.7085159999999999,
-        0.806428
+        0.318963,
+        0.319223,
+        0.31908749999999997
       ],
       "raw_peak_rss_after_commit_mib": [
-        752.0,
-        760.0,
-        768.0
+        494.0,
+        492.0,
+        490.0
       ],
       "raw_peak_rss_total_mib": [
-        213485.16796875,
-        213484.69140625,
-        213482.91015625
+        17023.20703125,
+        17022.14453125,
+        17018.0
       ],
       "raw_completeness_ok": [
         true,
@@ -2002,12 +1786,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.02965746409544,
+      "security_bits_analytic": 100.0296574640954,
       "ext_degree": 3,
       "target": 100,
       "g": 108,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "2,12,16,19",
       "b_schedule": "4,4,4,4",
       "logn_schedule": "22,28,28,27",
@@ -2022,67 +1806,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 199,
       "measured_commit_bytes": 464,
-      "measured_open_bytes_median": 101576,
-      "measured_total_bytes_median": 102040,
-      "measured_total_kib_median": 99.6484375,
+      "measured_open_bytes_median": 101192,
+      "measured_total_bytes_median": 101656,
+      "measured_total_kib_median": 99.2734375,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 517.905477,
-      "commit_encoding_ms": 340.307809,
-      "commit_merkle_ms": 96.917109,
-      "commit_initial_eval_ms": 95.809269,
-      "open_total_ms": 77134.223439,
-      "open_folds_ms": 484.614972,
-      "open_sumcheck_ms": 20.570426,
-      "open_reencoding_ms": 52467.127834,
-      "open_reencoding_ntt_ms": 34455.565577,
-      "open_reencoding_merkle_ms": 17965.904011000002,
-      "open_reencoding_eval_ms": 5.541213999999999,
-      "open_multiproof_ms": 4788.267484,
-      "prover_commit_plus_open_ms": 77652.12891599999,
-      "verify_1t_total_ms": 1.705447,
-      "verify_1t_parse_transcript_ms": 0.5378660000000001,
-      "verify_1t_merkle_ms": 0.496875,
-      "verify_1t_domain_ops_ms": 0.648577,
-      "verify_32t_total_ms": 2.9137,
-      "verify_32t_parse_transcript_ms": 1.122611,
-      "verify_32t_merkle_ms": 1.02986,
-      "verify_32t_domain_ops_ms": 0.751467,
-      "verify_merkle_nodes_median": 2267,
-      "verify_merkle_perms_median": 4812,
-      "verify_fs_hash_calls_median": 243,
-      "verify_fs_perms_median": 477,
-      "verify_total_hashes_median": 2510,
-      "verify_total_perms_median": 5289,
-      "verify_hashes_x1e3": 2.51,
-      "verify_perms_x1e3": 5.289,
-      "peak_rss_after_commit_mib": 1012.0,
-      "peak_rss_total_mib": 213794.36328125,
+      "commit_total_ms": 237.359116,
+      "commit_encoding_ms": 200.666158,
+      "commit_merkle_ms": 17.260129,
+      "commit_initial_eval_ms": 19.47766,
+      "open_total_ms": 24222.035221,
+      "open_folds_ms": 240.54018099999996,
+      "open_sumcheck_ms": 24.598777,
+      "open_reencoding_ms": 22329.907057000008,
+      "open_reencoding_ntt_ms": 16077.62688123379,
+      "open_reencoding_merkle_ms": 6239.154876502446,
+      "open_reencoding_eval_ms": 1.732017,
+      "open_multiproof_ms": 631.8455240000001,
+      "prover_commit_plus_open_ms": 24459.394336999998,
+      "verify_1t_total_ms": 0.3808135,
+      "verify_1t_parse_transcript_ms": 0.0641505,
+      "verify_1t_merkle_ms": 0.100346,
+      "verify_1t_domain_ops_ms": 0.215447,
+      "verify_merkle_nodes_median": 2255,
+      "verify_merkle_perms_median": 4788,
+      "verify_fs_hash_calls_median": 242,
+      "verify_fs_perms_median": 476,
+      "verify_total_hashes_median": 2497,
+      "verify_total_perms_median": 5264,
+      "verify_hashes_x1e3": 2.497,
+      "verify_perms_x1e3": 5.264,
+      "peak_rss_after_commit_mib": 777.828125,
+      "peak_rss_total_mib": 17340.10546875,
       "raw_commit_ms": [
-        517.905477,
-        506.251271,
-        533.103188
+        236.18469,
+        244.871042,
+        237.359116
       ],
       "raw_open_ms": [
-        77134.223439,
-        77245.81722099999,
-        76986.765343
+        24246.959458,
+        24177.246369,
+        24222.035221
       ],
       "raw_verify_1t_ms": [
-        1.710256,
-        1.679737,
-        1.705447
-      ],
-      "raw_verify_32t_ms": [
-        2.803977,
-        3.000059,
-        2.9137
+        0.3808135,
+        0.3837735,
+        0.3790385
       ],
       "raw_total_bytes": [
-        102040,
-        101656,
-        102104
+        101528,
+        102552,
+        101656
       ],
       "raw_seeds": [
         5906189436722479873,
@@ -2095,104 +1870,89 @@
         464
       ],
       "raw_open_bytes": [
-        101576,
-        101192,
-        101640
+        101064,
+        102088,
+        101192
       ],
       "raw_commit_encoding_ms": [
-        320.190741,
-        353.568719,
-        340.307809
+        199.372622,
+        208.087804,
+        200.666158
       ],
       "raw_commit_merkle_ms": [
-        99.802582,
-        75.137684,
-        96.917109
+        17.577301,
+        17.260129,
+        17.198409
       ],
       "raw_commit_initial_eval_ms": [
-        97.865464,
-        77.505567,
-        95.809269
+        19.225487,
+        19.498019,
+        19.47766
       ],
       "raw_open_folds_ms": [
-        511.816627,
-        451.7214610000001,
-        484.614972
+        240.54018099999996,
+        239.8230049999999,
+        241.071295
       ],
       "raw_open_sumcheck_ms": [
-        22.32408,
-        17.688062,
-        20.570426
+        24.424304,
+        24.598777,
+        24.767670999999996
       ],
       "raw_open_reencoding_ms": [
-        52467.127834,
-        52605.77763,
-        52423.237956
+        22355.643007999995,
+        22281.938190999972,
+        22329.907057000008
       ],
       "raw_open_reencoding_ntt_ms": [
-        34495.648081,
-        34452.365748000004,
-        34455.565577
+        16077.62688123379,
+        16065.89944463042,
+        16089.020163497564
       ],
       "raw_open_reencoding_merkle_ms": [
-        17965.904011000002,
-        18147.870668,
-        17962.181264
+        6276.369210766204,
+        6214.286191369553,
+        6239.154876502446
       ],
       "raw_open_reencoding_eval_ms": [
-        5.575742,
-        5.541213999999999,
-        5.491115000000001
+        1.646916,
+        1.752555,
+        1.732017
       ],
       "raw_open_multiproof_ms": [
-        4788.267484,
-        4796.592136,
-        4752.891915
+        630.004844,
+        634.335733,
+        631.8455240000001
       ],
       "raw_prover_total_ms": [
-        77652.12891599999,
-        77752.06849199999,
-        77519.868531
+        24483.144148,
+        24422.117411,
+        24459.394336999998
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.5378660000000001,
-        0.4995349999999999,
-        0.539716
+        0.0641505,
+        0.06541050000000001,
+        0.063946
       ],
       "raw_verify_1t_merkle_ms": [
-        0.496875,
-        0.523486,
-        0.495045
+        0.100346,
+        0.102486,
+        0.100026
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.648577,
-        0.637867,
-        0.6522570000000001
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.098871,
-        1.122611,
-        1.126141
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.02986,
-        1.092001,
-        0.926519
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.624166,
-        0.751467,
-        0.810388
+        0.215607,
+        0.215447,
+        0.2140065
       ],
       "raw_peak_rss_after_commit_mib": [
-        1012.0,
-        1010.0,
-        1016.0
+        777.8359375,
+        777.671875,
+        777.828125
       ],
       "raw_peak_rss_total_mib": [
-        213793.44140625,
-        213794.36328125,
-        213799.6328125
+        17343.65234375,
+        17340.10546875,
+        17337.91796875
       ],
       "raw_completeness_ok": [
         true,
@@ -2212,7 +1972,7 @@
     },
     {
       "config_name": "cap128_m24_r8_e3",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -2227,7 +1987,7 @@
       "target": 100,
       "g": 107,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "3,13,17,21",
       "b_schedule": "5,4,4,4",
       "logn_schedule": "22,28,28,28",
@@ -2242,67 +2002,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 97,
       "measured_commit_bytes": 368,
-      "measured_open_bytes_median": 88088,
-      "measured_total_bytes_median": 88456,
-      "measured_total_kib_median": 86.3828125,
+      "measured_open_bytes_median": 88184,
+      "measured_total_bytes_median": 88552,
+      "measured_total_kib_median": 86.4765625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 659.50689,
-      "commit_encoding_ms": 467.915346,
-      "commit_merkle_ms": 118.408182,
-      "commit_initial_eval_ms": 73.11456199999999,
-      "open_total_ms": 88179.884379,
-      "open_folds_ms": 438.304326,
-      "open_sumcheck_ms": 20.468860000000003,
-      "open_reencoding_ms": 59719.20179,
-      "open_reencoding_ntt_ms": 37743.75681,
-      "open_reencoding_merkle_ms": 21994.163173,
-      "open_reencoding_eval_ms": 3.17865,
-      "open_multiproof_ms": 9135.183117,
-      "prover_commit_plus_open_ms": 88825.88732600001,
-      "verify_1t_total_ms": 1.108661,
-      "verify_1t_parse_transcript_ms": 0.281903,
-      "verify_1t_merkle_ms": 0.426694,
-      "verify_1t_domain_ops_ms": 0.35486300000000004,
-      "verify_32t_total_ms": 2.109921,
-      "verify_32t_parse_transcript_ms": 0.5385449999999999,
-      "verify_32t_merkle_ms": 0.785448,
-      "verify_32t_domain_ops_ms": 0.536995,
-      "verify_merkle_nodes_median": 1819,
-      "verify_merkle_perms_median": 3975,
+      "commit_total_ms": 399.226904,
+      "commit_encoding_ms": 356.97963500000003,
+      "commit_merkle_ms": 27.140091,
+      "commit_initial_eval_ms": 15.062399,
+      "open_total_ms": 25342.220886,
+      "open_folds_ms": 227.94143099999997,
+      "open_sumcheck_ms": 23.851609999999994,
+      "open_reencoding_ms": 23499.774911999997,
+      "open_reencoding_ntt_ms": 17294.93398779069,
+      "open_reencoding_merkle_ms": 6203.812986209307,
+      "open_reencoding_eval_ms": 1.027938,
+      "open_multiproof_ms": 627.559387,
+      "prover_commit_plus_open_ms": 25741.44779,
+      "verify_1t_total_ms": 0.274213,
+      "verify_1t_parse_transcript_ms": 0.061105999999999994,
+      "verify_1t_merkle_ms": 0.0846955,
+      "verify_1t_domain_ops_ms": 0.127756,
+      "verify_merkle_nodes_median": 1822,
+      "verify_merkle_perms_median": 3981,
       "verify_fs_hash_calls_median": 171,
       "verify_fs_perms_median": 359,
-      "verify_total_hashes_median": 1990,
-      "verify_total_perms_median": 4334,
-      "verify_hashes_x1e3": 1.99,
-      "verify_perms_x1e3": 4.334,
-      "peak_rss_after_commit_mib": 1522.0,
-      "peak_rss_total_mib": 214297.546875,
+      "verify_total_hashes_median": 1993,
+      "verify_total_perms_median": 4340,
+      "verify_hashes_x1e3": 1.993,
+      "verify_perms_x1e3": 4.34,
+      "peak_rss_after_commit_mib": 1289.44140625,
+      "peak_rss_total_mib": 17759.828125,
       "raw_commit_ms": [
-        659.50689,
-        678.970631,
-        640.062546
+        402.080777,
+        399.226904,
+        394.494685
       ],
       "raw_open_ms": [
-        88525.678852,
-        88146.916695,
-        88179.884379
+        25177.256816,
+        25342.220886,
+        25421.639408
       ],
       "raw_verify_1t_ms": [
-        1.0697409999999998,
-        1.108661,
-        1.126611
-      ],
-      "raw_verify_32t_ms": [
-        1.896009,
-        2.249483,
-        2.109921
+        0.2736425,
+        0.275057,
+        0.274213
       ],
       "raw_total_bytes": [
-        88424,
-        88616,
-        88456
+        88584,
+        88552,
+        88200
       ],
       "raw_seeds": [
         5906189436722545409,
@@ -2315,104 +2066,89 @@
         368
       ],
       "raw_open_bytes": [
-        88056,
-        88248,
-        88088
+        88216,
+        88184,
+        87832
       ],
       "raw_commit_encoding_ms": [
-        467.915346,
-        480.183397,
-        455.386333
+        358.207562,
+        356.97963500000003,
+        352.384576
       ],
       "raw_commit_merkle_ms": [
-        118.408182,
-        123.042443,
-        114.126021
+        27.10086,
+        27.175411,
+        27.140091
       ],
       "raw_commit_initial_eval_ms": [
-        73.11456199999999,
-        75.70321100000001,
-        70.514472
+        16.763344,
+        15.062399,
+        14.962168
       ],
       "raw_open_folds_ms": [
-        425.751317,
-        473.409659,
-        438.304326
+        227.94143099999997,
+        232.20920300000003,
+        225.83145700000003
       ],
       "raw_open_sumcheck_ms": [
-        19.826924,
-        22.421741000000004,
-        20.468860000000003
+        23.795949,
+        23.851609999999994,
+        23.899358999999997
       ],
       "raw_open_reencoding_ms": [
-        60136.179104,
-        59701.811094,
-        59719.20179
+        23337.160650999973,
+        23499.774911999997,
+        23589.507945000023
       ],
       "raw_open_reencoding_ntt_ms": [
-        37845.361883000005,
-        37704.469271,
-        37743.75681
+        17276.645651569757,
+        17294.93398779069,
+        17368.018006342125
       ],
       "raw_open_reencoding_merkle_ms": [
-        22287.691119,
-        21994.163173,
-        21972.025487
+        6059.546411430214,
+        6203.812986209307,
+        6220.4582286579
       ],
       "raw_open_reencoding_eval_ms": [
-        3.126102,
-        3.17865,
-        3.419493
+        0.968588,
+        1.027938,
+        1.03171
       ],
       "raw_open_multiproof_ms": [
-        9100.000540999998,
-        9157.962689,
-        9135.183117
+        633.5049570000001,
+        627.559387,
+        623.93346
       ],
       "raw_prover_total_ms": [
-        89185.185742,
-        88825.88732600001,
-        88819.946925
+        25579.337593,
+        25741.44779,
+        25816.134093
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.27304199999999995,
-        0.291182,
-        0.281903
+        0.061236,
+        0.060945,
+        0.061105999999999994
       ],
       "raw_verify_1t_merkle_ms": [
-        0.426694,
-        0.441055,
-        0.421984
+        0.0836955,
+        0.0854055,
+        0.0846955
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.353084,
-        0.35486300000000004,
-        0.402354
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.533775,
-        0.558375,
-        0.5385449999999999
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.774257,
-        1.120011,
-        0.785448
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.530745,
-        0.536995,
-        0.7535470000000001
+        0.127861,
+        0.127646,
+        0.127756
       ],
       "raw_peak_rss_after_commit_mib": [
-        1520.0,
-        1522.0,
-        1522.0
+        1289.29296875,
+        1289.44140625,
+        1289.859375
       ],
       "raw_peak_rss_total_mib": [
-        214297.546875,
-        214296.59765625,
-        214306.203125
+        17760.8046875,
+        17759.828125,
+        17754.81640625
       ],
       "raw_completeness_ok": [
         true,
@@ -2432,7 +2168,7 @@
     },
     {
       "config_name": "cap128_m24_r16_e3",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -2442,12 +2178,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.2989730702013,
+      "security_bits_analytic": 100.29897307020128,
       "ext_degree": 3,
       "target": 100,
       "g": 106,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "4,13,17,21",
       "b_schedule": "5,4,4,4",
       "logn_schedule": "23,28,28,28",
@@ -2462,67 +2198,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 492,
       "measured_commit_bytes": 488,
-      "measured_open_bytes_median": 80560,
-      "measured_total_bytes_median": 81048,
-      "measured_total_kib_median": 79.1484375,
+      "measured_open_bytes_median": 80656,
+      "measured_total_bytes_median": 81144,
+      "measured_total_kib_median": 79.2421875,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 1145.561261,
-      "commit_encoding_ms": 834.717617,
-      "commit_merkle_ms": 218.104424,
-      "commit_initial_eval_ms": 92.680491,
-      "open_total_ms": 88093.913943,
-      "open_folds_ms": 470.11183100000005,
-      "open_sumcheck_ms": 18.412282,
-      "open_reencoding_ms": 59764.16233300001,
-      "open_reencoding_ntt_ms": 37933.463948,
-      "open_reencoding_merkle_ms": 21950.488064,
-      "open_reencoding_eval_ms": 4.291162,
-      "open_multiproof_ms": 9121.779982,
-      "prover_commit_plus_open_ms": 89083.28885499999,
-      "verify_1t_total_ms": 2.519215,
-      "verify_1t_parse_transcript_ms": 1.767785,
-      "verify_1t_merkle_ms": 0.363514,
-      "verify_1t_domain_ops_ms": 0.358673,
-      "verify_32t_total_ms": 4.794396,
-      "verify_32t_parse_transcript_ms": 3.635372,
-      "verify_32t_merkle_ms": 0.6417149999999999,
-      "verify_32t_domain_ops_ms": 0.5677460000000001,
-      "verify_merkle_nodes_median": 1643,
-      "verify_merkle_perms_median": 3584,
+      "commit_total_ms": 760.46052,
+      "commit_encoding_ms": 688.563124,
+      "commit_merkle_ms": 51.544607,
+      "commit_initial_eval_ms": 20.275468,
+      "open_total_ms": 25117.243611,
+      "open_folds_ms": 236.582147,
+      "open_sumcheck_ms": 23.764781,
+      "open_reencoding_ms": 23276.898102000003,
+      "open_reencoding_ntt_ms": 17319.315706444555,
+      "open_reencoding_merkle_ms": 5914.389846356429,
+      "open_reencoding_eval_ms": 1.08333,
+      "open_multiproof_ms": 623.0988260000001,
+      "prover_commit_plus_open_ms": 25876.119749,
+      "verify_1t_total_ms": 0.278767,
+      "verify_1t_parse_transcript_ms": 0.06987550000000001,
+      "verify_1t_merkle_ms": 0.08049100000000001,
+      "verify_1t_domain_ops_ms": 0.1272755,
+      "verify_merkle_nodes_median": 1646,
+      "verify_merkle_perms_median": 3590,
       "verify_fs_hash_calls_median": 466,
       "verify_fs_perms_median": 665,
-      "verify_total_hashes_median": 2109,
-      "verify_total_perms_median": 4249,
-      "verify_hashes_x1e3": 2.109,
-      "verify_perms_x1e3": 4.249,
-      "peak_rss_after_commit_mib": 2546.0,
-      "peak_rss_total_mib": 215452.65234375,
+      "verify_total_hashes_median": 2112,
+      "verify_total_perms_median": 4255,
+      "verify_hashes_x1e3": 2.112,
+      "verify_perms_x1e3": 4.255,
+      "peak_rss_after_commit_mib": 2442.44921875,
+      "peak_rss_total_mib": 18903.546875,
       "raw_commit_ms": [
-        942.038682,
-        1233.330177,
-        1145.561261
+        758.876138,
+        760.46052,
+        761.94624
       ],
       "raw_open_ms": [
-        88093.913943,
-        88572.752099,
-        87937.727594
+        25117.243611,
+        24958.424813,
+        25300.388175
       ],
       "raw_verify_1t_ms": [
-        2.5345649999999997,
-        2.492327,
-        2.519215
-      ],
-      "raw_verify_32t_ms": [
-        4.7802679999999995,
-        5.5087139999999994,
-        4.794396
+        0.27376749999999994,
+        0.278968,
+        0.278767
       ],
       "raw_total_bytes": [
-        81048,
-        80696,
-        81208
+        81272,
+        81144,
+        80824
       ],
       "raw_seeds": [
         5906189436722610945,
@@ -2535,104 +2262,89 @@
         488
       ],
       "raw_open_bytes": [
-        80560,
-        80208,
-        80720
+        80784,
+        80656,
+        80336
       ],
       "raw_commit_encoding_ms": [
-        677.761679,
-        893.382877,
-        834.717617
+        687.1134450000001,
+        688.563124,
+        689.8381810000001
       ],
       "raw_commit_merkle_ms": [
-        183.67046,
-        242.524627,
-        218.104424
+        51.531556,
+        51.544607,
+        51.80808
       ],
       "raw_commit_initial_eval_ms": [
-        80.55919300000001,
-        97.382412,
-        92.680491
+        20.213387,
+        20.341229,
+        20.275468
       ],
       "raw_open_folds_ms": [
-        455.864814,
-        475.259477,
-        470.11183100000005
+        237.3508070000001,
+        236.582147,
+        234.35899899999995
       ],
       "raw_open_sumcheck_ms": [
-        18.067429000000004,
-        20.116156000000004,
-        18.412282
+        23.764781,
+        23.821684,
+        23.73969
       ],
       "raw_open_reencoding_ms": [
-        59764.16233300001,
-        59999.248339,
-        59577.55812
+        23276.898102000003,
+        23110.254687999997,
+        23465.283663
       ],
       "raw_open_reencoding_ntt_ms": [
-        37770.444639,
-        38044.259616,
-        37933.463948
+        17372.64875118549,
+        17194.774472643567,
+        17319.315706444555
       ],
       "raw_open_reencoding_merkle_ms": [
-        21989.426532,
-        21950.488064,
-        21639.969835
+        5903.181390814512,
+        5914.389846356429,
+        6144.884626555447
       ],
       "raw_open_reencoding_eval_ms": [
-        4.291162,
-        4.500659000000001,
-        4.124337000000001
+        1.06796,
+        1.090369,
+        1.08333
       ],
       "raw_open_multiproof_ms": [
-        9074.567445,
-        9164.076477,
-        9121.779982
+        623.0988260000001,
+        625.2989739999999,
+        621.9333160000001
       ],
       "raw_prover_total_ms": [
-        89035.952625,
-        89806.082276,
-        89083.28885499999
+        25876.119749,
+        25718.885333000002,
+        26062.334415
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        1.784057,
-        1.7521049999999998,
-        1.767785
+        0.06864100000000001,
+        0.070361,
+        0.06987550000000001
       ],
       "raw_verify_1t_merkle_ms": [
-        0.363514,
-        0.362535,
-        0.3662490000000001
+        0.077166,
+        0.08049100000000001,
+        0.0811305
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.358673,
-        0.35627400000000004,
-        0.358798
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        3.619335,
-        3.950848,
-        3.635372
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.559356,
-        0.8323360000000001,
-        0.6417149999999999
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.5677460000000001,
-        0.671602,
-        0.482415
+        0.1272755,
+        0.1274365,
+        0.1269115
       ],
       "raw_peak_rss_after_commit_mib": [
-        2536.0,
-        2546.0,
-        2546.0
+        2442.96875,
+        2442.44921875,
+        2442.0625
       ],
       "raw_peak_rss_total_mib": [
-        215448.203125,
-        215452.65234375,
-        215458.390625
+        18903.546875,
+        18909.48828125,
+        18901.92578125
       ],
       "raw_completeness_ok": [
         true,
@@ -2667,7 +2379,7 @@
       "target": 101,
       "g": 106,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "1,10,14,17,21",
       "b_schedule": "4,4,4,4,3",
       "logn_schedule": "23,28,28,27,28",
@@ -2682,67 +2394,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 306,
       "measured_commit_bytes": 680,
-      "measured_open_bytes_median": 162840,
-      "measured_total_bytes_median": 163520,
-      "measured_total_kib_median": 159.6875,
+      "measured_open_bytes_median": 163096,
+      "measured_total_bytes_median": 163776,
+      "measured_total_kib_median": 159.9375,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 1483.854643,
-      "commit_encoding_ms": 817.6007979999999,
-      "commit_merkle_ms": 162.648458,
-      "commit_initial_eval_ms": 481.269218,
-      "open_total_ms": 107471.332859,
-      "open_folds_ms": 2101.6992779999996,
-      "open_sumcheck_ms": 69.54571700000002,
-      "open_reencoding_ms": 76005.75013,
-      "open_reencoding_ntt_ms": 52248.517376,
-      "open_reencoding_merkle_ms": 23631.555942000003,
-      "open_reencoding_eval_ms": 21.67381,
-      "open_multiproof_ms": 4673.210853,
-      "prover_commit_plus_open_ms": 108880.601847,
-      "verify_1t_total_ms": 2.46766,
-      "verify_1t_parse_transcript_ms": 0.939274,
-      "verify_1t_merkle_ms": 0.864972,
-      "verify_1t_domain_ops_ms": 0.640153,
-      "verify_32t_total_ms": 4.376988,
-      "verify_32t_parse_transcript_ms": 1.928605,
-      "verify_32t_merkle_ms": 1.7271770000000002,
-      "verify_32t_domain_ops_ms": 0.628333,
-      "verify_merkle_nodes_median": 3970,
-      "verify_merkle_perms_median": 8349,
-      "verify_fs_hash_calls_median": 347,
-      "verify_fs_perms_median": 563,
-      "verify_total_hashes_median": 4317,
-      "verify_total_perms_median": 8912,
-      "verify_hashes_x1e3": 4.317,
-      "verify_perms_x1e3": 8.912,
-      "peak_rss_after_commit_mib": 3086.0,
-      "peak_rss_total_mib": 214898.8671875,
+      "commit_total_ms": 779.332766,
+      "commit_encoding_ms": 635.092208,
+      "commit_merkle_ms": 32.684503,
+      "commit_initial_eval_ms": 111.771196,
+      "open_total_ms": 42649.364495999995,
+      "open_folds_ms": 1053.400229,
+      "open_sumcheck_ms": 86.21576900000004,
+      "open_reencoding_ms": 39733.798028999976,
+      "open_reencoding_ntt_ms": 30675.686739786957,
+      "open_reencoding_merkle_ms": 9077.609176213018,
+      "open_reencoding_eval_ms": 5.597151,
+      "open_multiproof_ms": 634.5067630000001,
+      "prover_commit_plus_open_ms": 43441.40178199999,
+      "verify_1t_total_ms": 0.4942565,
+      "verify_1t_parse_transcript_ms": 0.082979,
+      "verify_1t_merkle_ms": 0.16725250000000003,
+      "verify_1t_domain_ops_ms": 0.243561,
+      "verify_merkle_nodes_median": 3978,
+      "verify_merkle_perms_median": 8365,
+      "verify_fs_hash_calls_median": 346,
+      "verify_fs_perms_median": 562,
+      "verify_total_hashes_median": 4324,
+      "verify_total_perms_median": 8927,
+      "verify_hashes_x1e3": 4.324,
+      "verify_perms_x1e3": 8.927,
+      "peak_rss_after_commit_mib": 2062.0,
+      "peak_rss_total_mib": 18283.328125,
       "raw_commit_ms": [
-        1409.268988,
-        1512.1282119999998,
-        1483.854643
+        779.332766,
+        772.867668,
+        792.037286
       ],
       "raw_open_ms": [
-        107471.332859,
-        107283.080766,
-        107758.187942
+        42683.654328,
+        42599.222428,
+        42649.364495999995
       ],
       "raw_verify_1t_ms": [
-        2.432297,
-        2.46766,
-        2.474863
-      ],
-      "raw_verify_32t_ms": [
-        5.057944,
-        4.376988,
-        3.82517
+        0.492259,
+        0.4994185,
+        0.4942565
       ],
       "raw_total_bytes": [
-        163520,
-        162976,
-        164256
+        163424,
+        163776,
+        164480
       ],
       "raw_seeds": [
         5906189436755968769,
@@ -2755,104 +2458,89 @@
         680
       ],
       "raw_open_bytes": [
-        162840,
-        162296,
-        163576
+        162744,
+        163096,
+        163800
       ],
       "raw_commit_encoding_ms": [
-        816.581667,
-        817.6007979999999,
-        839.880775
+        635.092208,
+        628.386203,
+        647.418555
       ],
       "raw_commit_merkle_ms": [
-        148.715036,
-        178.67651,
-        162.648458
+        32.662262999999996,
+        32.696906999999996,
+        32.684503
       ],
       "raw_commit_initial_eval_ms": [
-        443.935845,
-        515.782474,
-        481.269218
+        111.553625,
+        111.771196,
+        111.921188
       ],
       "raw_open_folds_ms": [
-        2101.6992779999996,
-        2113.0673149999993,
-        2085.9148780000005
+        1056.819259,
+        1053.400229,
+        1052.1277260000002
       ],
       "raw_open_sumcheck_ms": [
-        73.80391599999996,
-        69.54571700000002,
-        68.959162
+        86.220857,
+        84.69433100000005,
+        86.21576900000004
       ],
       "raw_open_reencoding_ms": [
-        76005.75013,
-        75901.747128,
-        76299.50636399999
+        39758.893066999975,
+        39688.45865800001,
+        39733.798028999976
       ],
       "raw_open_reencoding_ntt_ms": [
-        52052.570611,
-        52248.517376,
-        52682.446104999995
+        30675.686739786957,
+        30749.567777940694,
+        30650.468094150077
       ],
       "raw_open_reencoding_merkle_ms": [
-        23931.501528,
-        23631.555942000003,
-        23595.39501
+        9077.609176213018,
+        8933.244590059317,
+        9077.815826849896
       ],
       "raw_open_reencoding_eval_ms": [
-        21.677991,
-        21.67381,
-        21.665249
+        5.597151,
+        5.6462900000000005,
+        5.514107999999999
       ],
       "raw_open_multiproof_ms": [
-        4718.301304,
-        4673.210853,
-        4631.201313
+        634.5067630000001,
+        633.8788949999999,
+        634.694401
       ],
       "raw_prover_total_ms": [
-        108880.601847,
-        108795.208978,
-        109242.042585
+        43462.987094,
+        43372.090096,
+        43441.40178199999
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.920733,
-        0.939274,
-        0.939745
+        0.084024,
+        0.081958,
+        0.082979
       ],
       "raw_verify_1t_merkle_ms": [
-        0.864972,
-        0.862093,
-        0.873875
+        0.164273,
+        0.171358,
+        0.16725250000000003
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.626772,
-        0.6469429999999999,
-        0.640153
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.928605,
-        1.967728,
-        1.437598
-      ],
-      "raw_verify_32t_merkle_ms": [
-        2.256766,
-        1.7271770000000002,
-        1.712529
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.8214020000000001,
-        0.628333,
-        0.625413
+        0.243112,
+        0.244931,
+        0.243561
       ],
       "raw_peak_rss_after_commit_mib": [
-        3086.0,
-        3086.0,
-        3080.0
+        2064.0,
+        2062.0,
+        2056.0
       ],
       "raw_peak_rss_total_mib": [
-        214898.8671875,
-        214907.85546875,
-        214898.5546875
+        18283.328125,
+        18286.08203125,
+        18280.04296875
       ],
       "raw_completeness_ok": [
         true,
@@ -2887,7 +2575,7 @@
       "target": 101,
       "g": 106,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "2,10,14,17,21",
       "b_schedule": "4,4,4,4,3",
       "logn_schedule": "24,28,28,27,28",
@@ -2902,67 +2590,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 259,
       "measured_commit_bytes": 704,
-      "measured_open_bytes_median": 121016,
-      "measured_total_bytes_median": 121720,
-      "measured_total_kib_median": 118.8671875,
+      "measured_open_bytes_median": 120856,
+      "measured_total_bytes_median": 121560,
+      "measured_total_kib_median": 118.7109375,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 2250.7817769999997,
-      "commit_encoding_ms": 1488.920782,
-      "commit_merkle_ms": 320.16308,
-      "commit_initial_eval_ms": 460.157723,
-      "open_total_ms": 109343.133204,
-      "open_folds_ms": 2042.5265770000003,
-      "open_sumcheck_ms": 68.276984,
-      "open_reencoding_ms": 77911.144021,
-      "open_reencoding_ntt_ms": 53790.89611,
-      "open_reencoding_merkle_ms": 23661.1948,
-      "open_reencoding_eval_ms": 21.970778000000003,
-      "open_multiproof_ms": 4644.487943,
-      "prover_commit_plus_open_ms": 111606.616066,
-      "verify_1t_total_ms": 1.892281,
-      "verify_1t_parse_transcript_ms": 0.7425539999999999,
-      "verify_1t_merkle_ms": 0.619915,
-      "verify_1t_domain_ops_ms": 0.5058239999999999,
-      "verify_32t_total_ms": 3.377596,
-      "verify_32t_parse_transcript_ms": 1.53596,
-      "verify_32t_merkle_ms": 1.0195759999999998,
-      "verify_32t_domain_ops_ms": 0.7017049999999999,
-      "verify_merkle_nodes_median": 2814,
-      "verify_merkle_perms_median": 5960,
-      "verify_fs_hash_calls_median": 305,
-      "verify_fs_perms_median": 522,
-      "verify_total_hashes_median": 3119,
-      "verify_total_perms_median": 6482,
-      "verify_hashes_x1e3": 3.119,
-      "verify_perms_x1e3": 6.482,
-      "peak_rss_after_commit_mib": 4108.0,
-      "peak_rss_total_mib": 216172.0234375,
+      "commit_total_ms": 1358.507485,
+      "commit_encoding_ms": 1178.555859,
+      "commit_merkle_ms": 62.670795,
+      "commit_initial_eval_ms": 117.265286,
+      "open_total_ms": 42389.307751,
+      "open_folds_ms": 1018.829039,
+      "open_sumcheck_ms": 85.58535999999998,
+      "open_reencoding_ms": 39535.07694399997,
+      "open_reencoding_ntt_ms": 30665.118504347785,
+      "open_reencoding_merkle_ms": 8871.56562970475,
+      "open_reencoding_eval_ms": 5.628964,
+      "open_multiproof_ms": 628.978155,
+      "prover_commit_plus_open_ms": 43748.328673,
+      "verify_1t_total_ms": 0.3909665,
+      "verify_1t_parse_transcript_ms": 0.07516300000000001,
+      "verify_1t_merkle_ms": 0.129715,
+      "verify_1t_domain_ops_ms": 0.1853325,
+      "verify_merkle_nodes_median": 2809,
+      "verify_merkle_perms_median": 5950,
+      "verify_fs_hash_calls_median": 303,
+      "verify_fs_perms_median": 520,
+      "verify_total_hashes_median": 3112,
+      "verify_total_perms_median": 6470,
+      "verify_hashes_x1e3": 3.112,
+      "verify_perms_x1e3": 6.47,
+      "peak_rss_after_commit_mib": 3083.50390625,
+      "peak_rss_total_mib": 19562.09375,
       "raw_commit_ms": [
-        2204.510176,
-        2250.7817769999997,
-        2263.482862
+        1358.507485,
+        1329.325828,
+        1359.020922
       ],
       "raw_open_ms": [
-        105769.908025,
-        109487.124703,
-        109343.133204
+        42344.306328,
+        42683.332896,
+        42389.307751
       ],
       "raw_verify_1t_ms": [
-        1.892281,
-        1.887273,
-        1.898845
-      ],
-      "raw_verify_32t_ms": [
-        3.500301,
-        3.2609929999999996,
-        3.377596
+        0.3909665,
+        0.3911755,
+        0.385794
       ],
       "raw_total_bytes": [
-        121752,
-        121624,
-        121720
+        121560,
+        121656,
+        121048
       ],
       "raw_seeds": [
         5906189436756034305,
@@ -2975,104 +2654,89 @@
         704
       ],
       "raw_open_bytes": [
-        121048,
-        120920,
-        121016
+        120856,
+        120952,
+        120344
       ],
       "raw_commit_encoding_ms": [
-        1421.619675,
-        1488.920782,
-        1495.293443
+        1178.555859,
+        1149.765976,
+        1179.05865
       ],
       "raw_commit_merkle_ms": [
-        322.151905,
-        301.66524300000003,
-        320.16308
+        62.447312,
+        62.83717599999999,
+        62.670795
       ],
       "raw_commit_initial_eval_ms": [
-        460.701454,
-        460.157723,
-        447.997109
+        117.490683,
+        116.703146,
+        117.265286
       ],
       "raw_open_folds_ms": [
-        2039.090949,
-        2055.247825,
-        2042.5265770000003
+        1021.933928,
+        1016.450208,
+        1018.829039
       ],
       "raw_open_sumcheck_ms": [
-        68.21545499999999,
-        68.276984,
-        68.888694
+        86.28652999999997,
+        85.58535999999998,
+        85.127967
       ],
       "raw_open_reencoding_ms": [
-        74374.928965,
-        78251.504545,
-        77911.144021
+        39471.46799100003,
+        39828.60823000002,
+        39535.07694399997
       ],
       "raw_open_reencoding_ntt_ms": [
-        50845.719255,
-        53790.89611,
-        54227.97844299999
+        30594.30941429528,
+        30765.62102348465,
+        30665.118504347785
       ],
       "raw_open_reencoding_merkle_ms": [
-        23507.717339,
-        24438.381370000003,
-        23661.1948
+        8871.56562970475,
+        9057.318220515372,
+        8864.329475652174
       ],
       "raw_open_reencoding_eval_ms": [
-        21.492371,
-        22.227065,
-        21.970778000000003
+        5.592947000000001,
+        5.668986,
+        5.628964
       ],
       "raw_open_multiproof_ms": [
-        4644.487943,
-        4614.459266,
-        4655.055034999999
+        631.3114570000001,
+        628.978155,
+        627.990249
       ],
       "raw_prover_total_ms": [
-        107974.418201,
-        111737.90647999999,
-        111606.616066
+        43702.813813,
+        44012.658724,
+        43748.328673
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.7425539999999999,
-        0.733765,
-        0.7463759999999999
+        0.0749725,
+        0.07563249999999999,
+        0.07516300000000001
       ],
       "raw_verify_1t_merkle_ms": [
-        0.625654,
-        0.619135,
-        0.619915
+        0.129745,
+        0.129715,
+        0.1235145
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.502453,
-        0.514933,
-        0.5058239999999999
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.53596,
-        1.5204909999999998,
-        1.631832
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.0195759999999998,
-        1.002957,
-        1.055878
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.909146,
-        0.7017049999999999,
-        0.639575
+        0.185173,
+        0.1853325,
+        0.185861
       ],
       "raw_peak_rss_after_commit_mib": [
-        4110.0,
-        4108.0,
-        4106.0
+        3082.71875,
+        3083.59375,
+        3083.50390625
       ],
       "raw_peak_rss_total_mib": [
-        216169.94921875,
-        216173.61328125,
-        216172.0234375
+        19562.92578125,
+        19562.09375,
+        19556.13671875
       ],
       "raw_completeness_ok": [
         true,
@@ -3092,7 +2756,7 @@
     },
     {
       "config_name": "cap128_m26_r8_e3",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -3107,7 +2771,7 @@
       "target": 100,
       "g": 105,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "3,11,15,19",
       "b_schedule": "5,4,4,5",
       "logn_schedule": "24,28,28,27",
@@ -3122,67 +2786,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 151,
       "measured_commit_bytes": 512,
-      "measured_open_bytes_median": 104752,
-      "measured_total_bytes_median": 105264,
-      "measured_total_kib_median": 102.796875,
+      "measured_open_bytes_median": 104272,
+      "measured_total_bytes_median": 104784,
+      "measured_total_kib_median": 102.328125,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 2847.670622,
-      "commit_encoding_ms": 2155.495722,
-      "commit_merkle_ms": 372.497824,
-      "commit_initial_eval_ms": 319.714612,
-      "open_total_ms": 93568.916423,
-      "open_folds_ms": 1739.7452390000008,
-      "open_sumcheck_ms": 69.22622200000002,
-      "open_reencoding_ms": 63339.83553900001,
-      "open_reencoding_ntt_ms": 43226.625016000005,
-      "open_reencoding_merkle_ms": 20101.899944,
-      "open_reencoding_eval_ms": 11.426921,
-      "open_multiproof_ms": 8864.568822000001,
-      "prover_commit_plus_open_ms": 96416.58704500001,
-      "verify_1t_total_ms": 1.497194,
-      "verify_1t_parse_transcript_ms": 0.3749630000000001,
-      "verify_1t_merkle_ms": 0.468295,
-      "verify_1t_domain_ops_ms": 0.6377349999999999,
-      "verify_32t_total_ms": 2.351732,
-      "verify_32t_parse_transcript_ms": 0.8163940000000001,
-      "verify_32t_merkle_ms": 0.767468,
-      "verify_32t_domain_ops_ms": 0.718034,
-      "verify_merkle_nodes_median": 2030,
-      "verify_merkle_perms_median": 4490,
-      "verify_fs_hash_calls_median": 216,
-      "verify_fs_perms_median": 472,
-      "verify_total_hashes_median": 2246,
-      "verify_total_perms_median": 4962,
-      "verify_hashes_x1e3": 2.246,
-      "verify_perms_x1e3": 4.962,
-      "peak_rss_after_commit_mib": 5628.0,
-      "peak_rss_total_mib": 218182.51953125,
+      "commit_total_ms": 2129.622038,
+      "commit_encoding_ms": 1947.236634,
+      "commit_merkle_ms": 100.468143,
+      "commit_initial_eval_ms": 82.087934,
+      "open_total_ms": 35858.357058,
+      "open_folds_ms": 923.7780110000002,
+      "open_sumcheck_ms": 86.80412699999998,
+      "open_reencoding_ms": 33190.77064400001,
+      "open_reencoding_ntt_ms": 25052.65117231014,
+      "open_reencoding_merkle_ms": 8135.042476689869,
+      "open_reencoding_eval_ms": 3.0769949999999997,
+      "open_multiproof_ms": 627.4717289999999,
+      "prover_commit_plus_open_ms": 37972.837404000005,
+      "verify_1t_total_ms": 0.3855375,
+      "verify_1t_parse_transcript_ms": 0.06956699999999999,
+      "verify_1t_merkle_ms": 0.1004335,
+      "verify_1t_domain_ops_ms": 0.2143025,
+      "verify_merkle_nodes_median": 2015,
+      "verify_merkle_perms_median": 4460,
+      "verify_fs_hash_calls_median": 214,
+      "verify_fs_perms_median": 470,
+      "verify_total_hashes_median": 2229,
+      "verify_total_perms_median": 4930,
+      "verify_hashes_x1e3": 2.229,
+      "verify_perms_x1e3": 4.93,
+      "peak_rss_after_commit_mib": 5131.25390625,
+      "peak_rss_total_mib": 21862.41796875,
       "raw_commit_ms": [
-        2943.492346,
-        2673.876765,
-        2847.670622
+        2136.293077,
+        2114.4803460000003,
+        2129.622038
       ],
       "raw_open_ms": [
-        94175.177556,
-        93560.155682,
-        93568.916423
+        36001.169988,
+        35858.357058,
+        35842.913758999995
       ],
       "raw_verify_1t_ms": [
-        1.700847,
-        1.496812,
-        1.497194
-      ],
-      "raw_verify_32t_ms": [
-        2.904845,
-        2.285792,
-        2.351732
+        0.3871235,
+        0.383338,
+        0.3855375
       ],
       "raw_total_bytes": [
-        105552,
-        105264,
-        104816
+        105296,
+        104624,
+        104784
       ],
       "raw_seeds": [
         5906189436756099841,
@@ -3195,104 +2850,89 @@
         512
       ],
       "raw_open_bytes": [
-        105040,
-        104752,
-        104304
+        104784,
+        104112,
+        104272
       ],
       "raw_commit_encoding_ms": [
-        2258.669451,
-        1981.408324,
-        2155.495722
+        1953.717619,
+        1931.124586,
+        1947.236634
       ],
       "raw_commit_merkle_ms": [
-        365.063887,
-        372.590827,
-        372.497824
+        100.468143,
+        100.980222,
+        100.336353
       ],
       "raw_commit_initial_eval_ms": [
-        319.714612,
-        319.840759,
-        319.62340900000004
+        82.087934,
+        82.360018,
+        82.04045
       ],
       "raw_open_folds_ms": [
-        1739.7452390000008,
-        1740.1448289999998,
-        1737.144533
+        925.709426,
+        923.388884,
+        923.7780110000002
       ],
       "raw_open_sumcheck_ms": [
-        69.22622200000002,
-        69.643751,
-        68.795052
+        86.99764099999999,
+        86.80412699999998,
+        86.398119
       ],
       "raw_open_reencoding_ms": [
-        63965.89061,
-        63276.21791,
-        63339.83553900001
+        33319.833159,
+        33190.77064400001,
+        33168.59010999999
       ],
       "raw_open_reencoding_ntt_ms": [
-        43803.466175,
-        43222.793882,
-        43226.625016000005
+        25173.80102906181,
+        25052.65117231014,
+        25032.72639200463
       ],
       "raw_open_reencoding_merkle_ms": [
-        20150.980231,
-        20041.997107,
-        20101.899944
+        8142.905467938191,
+        8135.042476689869,
+        8132.847878995361
       ],
       "raw_open_reencoding_eval_ms": [
-        11.444204,
-        11.426921,
-        11.310579
+        3.126662,
+        3.0769949999999997,
+        3.0158389999999997
       ],
       "raw_open_multiproof_ms": [
-        8864.568822000001,
-        8871.263536999999,
-        8826.988116999999
+        629.6648539999999,
+        627.133867,
+        627.4717289999999
       ],
       "raw_prover_total_ms": [
-        97118.669902,
-        96234.03244699999,
-        96416.58704500001
+        38137.463065,
+        37972.837404000005,
+        37972.535797
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.421328,
-        0.374758,
-        0.3749630000000001
+        0.069497,
+        0.07022700000000001,
+        0.06956699999999999
       ],
       "raw_verify_1t_merkle_ms": [
-        0.468295,
-        0.464478,
-        0.471602
+        0.102809,
+        0.097893,
+        0.1004335
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.782191,
-        0.6377349999999999,
-        0.633077
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.8163940000000001,
-        0.834264,
-        0.785021
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.3351039999999998,
-        0.767468,
-        0.6736300000000001
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.718034,
-        0.652026,
-        0.839296
+        0.2143025,
+        0.214223,
+        0.2146065
       ],
       "raw_peak_rss_after_commit_mib": [
-        5628.0,
-        5624.0,
-        5628.0
+        5131.25390625,
+        5131.75,
+        5130.5546875
       ],
       "raw_peak_rss_total_mib": [
-        218182.51953125,
-        218180.0703125,
-        218184.26171875
+        21862.41796875,
+        21871.5078125,
+        21861.5234375
       ],
       "raw_completeness_ok": [
         true,
@@ -3312,7 +2952,7 @@
     },
     {
       "config_name": "cap128_m26_r16_e3",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -3327,7 +2967,7 @@
       "target": 100,
       "g": 105,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "4,11,15,19",
       "b_schedule": "5,4,4,5",
       "logn_schedule": "25,28,28,27",
@@ -3342,67 +2982,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 116,
       "measured_commit_bytes": 392,
-      "measured_open_bytes_median": 96696,
-      "measured_total_bytes_median": 97088,
-      "measured_total_kib_median": 94.8125,
+      "measured_open_bytes_median": 96984,
+      "measured_total_bytes_median": 97376,
+      "measured_total_kib_median": 95.09375,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 4968.281968,
-      "commit_encoding_ms": 3963.990518,
-      "commit_merkle_ms": 740.553356,
-      "commit_initial_eval_ms": 238.715365,
-      "open_total_ms": 93829.939313,
-      "open_folds_ms": 1543.109679,
-      "open_sumcheck_ms": 69.10282500000001,
-      "open_reencoding_ms": 63873.785285,
-      "open_reencoding_ntt_ms": 43542.80788,
-      "open_reencoding_merkle_ms": 20326.905214,
-      "open_reencoding_eval_ms": 11.286771,
-      "open_multiproof_ms": 8803.909445000001,
-      "prover_commit_plus_open_ms": 98976.19392599999,
-      "verify_1t_total_ms": 1.351668,
-      "verify_1t_parse_transcript_ms": 0.322571,
-      "verify_1t_merkle_ms": 0.433364,
-      "verify_1t_domain_ops_ms": 0.5709559999999999,
-      "verify_32t_total_ms": 2.281892,
-      "verify_32t_parse_transcript_ms": 0.641771,
-      "verify_32t_merkle_ms": 0.775571,
-      "verify_32t_domain_ops_ms": 0.751164,
-      "verify_merkle_nodes_median": 1863,
-      "verify_merkle_perms_median": 4123,
-      "verify_fs_hash_calls_median": 188,
-      "verify_fs_perms_median": 432,
-      "verify_total_hashes_median": 2051,
-      "verify_total_perms_median": 4555,
-      "verify_hashes_x1e3": 2.051,
-      "verify_perms_x1e3": 4.555,
-      "peak_rss_after_commit_mib": 9742.6484375,
-      "peak_rss_total_mib": 222787.39453125,
+      "commit_total_ms": 4102.034813,
+      "commit_encoding_ms": 3842.841194,
+      "commit_merkle_ms": 197.330112,
+      "commit_initial_eval_ms": 61.761931,
+      "open_total_ms": 35381.990592,
+      "open_folds_ms": 878.517284,
+      "open_sumcheck_ms": 86.02854099999999,
+      "open_reencoding_ms": 32765.12851999999,
+      "open_reencoding_ntt_ms": 24686.75641624741,
+      "open_reencoding_merkle_ms": 8072.267264272362,
+      "open_reencoding_eval_ms": 2.9782240000000004,
+      "open_multiproof_ms": 620.1756909999999,
+      "prover_commit_plus_open_ms": 39484.025405,
+      "verify_1t_total_ms": 0.3556105,
+      "verify_1t_parse_transcript_ms": 0.06592200000000001,
+      "verify_1t_merkle_ms": 0.098548,
+      "verify_1t_domain_ops_ms": 0.190325,
+      "verify_merkle_nodes_median": 1872,
+      "verify_merkle_perms_median": 4141,
+      "verify_fs_hash_calls_median": 187,
+      "verify_fs_perms_median": 431,
+      "verify_total_hashes_median": 2059,
+      "verify_total_perms_median": 4572,
+      "verify_hashes_x1e3": 2.059,
+      "verify_perms_x1e3": 4.572,
+      "peak_rss_after_commit_mib": 9738.81640625,
+      "peak_rss_total_mib": 26468.05859375,
       "raw_commit_ms": [
-        4870.4449030000005,
-        4968.281968,
-        5304.3005
+        4107.045531,
+        4099.903883,
+        4102.034813
       ],
       "raw_open_ms": [
-        93829.939313,
-        94619.542322,
-        93671.893426
+        35238.996193,
+        35474.206217,
+        35381.990592
       ],
       "raw_verify_1t_ms": [
-        1.3389369999999998,
-        1.361798,
-        1.351668
-      ],
-      "raw_verify_32t_ms": [
-        2.281892,
-        2.406133,
-        2.175072
+        0.356351,
+        0.3556105,
+        0.35393549999999996
       ],
       "raw_total_bytes": [
-        96992,
-        97536,
-        97088
+        97632,
+        97248,
+        97376
       ],
       "raw_seeds": [
         5906189436756165377,
@@ -3415,104 +3046,89 @@
         392
       ],
       "raw_open_bytes": [
-        96600,
-        97144,
-        96696
+        97240,
+        96856,
+        96984
       ],
       "raw_commit_encoding_ms": [
-        3904.599738,
-        3963.990518,
-        4324.993976
+        3847.572435,
+        3840.799689,
+        3842.841194
       ],
       "raw_commit_merkle_ms": [
-        726.234392,
-        765.603127,
-        740.553356
+        197.753571,
+        197.330112,
+        197.21717
       ],
       "raw_commit_initial_eval_ms": [
-        239.575021,
-        238.649621,
-        238.715365
+        61.695635,
+        61.761931,
+        61.954678
       ],
       "raw_open_folds_ms": [
-        1566.805453,
-        1534.813154,
-        1543.109679
+        877.7970280000004,
+        878.517284,
+        878.5996630000001
       ],
       "raw_open_sumcheck_ms": [
-        69.10282500000001,
-        69.754751,
-        67.85562499999999
+        86.801663,
+        86.02854099999999,
+        85.91029699999999
       ],
       "raw_open_reencoding_ms": [
-        63873.785285,
-        64401.940801,
-        63706.808164
+        32622.322809,
+        32856.155471,
+        32765.12851999999
       ],
       "raw_open_reencoding_ntt_ms": [
-        43805.661985,
-        43542.80788,
-        43368.278735
+        24547.07732072764,
+        24782.35313502448,
+        24686.75641624741
       ],
       "raw_open_reencoding_merkle_ms": [
-        20056.836529,
-        20849.026654,
-        20326.905214
+        8072.267264272362,
+        8071.003112975517,
+        8075.389216752583
       ],
       "raw_open_reencoding_eval_ms": [
-        11.286771,
-        10.106267,
-        11.624215
+        2.9782240000000004,
+        2.799223,
+        2.982887
       ],
       "raw_open_multiproof_ms": [
-        8744.873422,
-        8811.387824,
-        8803.909445000001
+        620.1756909999999,
+        620.221136,
+        616.5305790000001
       ],
       "raw_prover_total_ms": [
-        98700.38421599999,
-        99587.82428999999,
-        98976.19392599999
+        39346.041723999995,
+        39574.1101,
+        39484.025405
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.318056,
-        0.337364,
-        0.322571
+        0.06623699999999999,
+        0.06592200000000001,
+        0.065361
       ],
       "raw_verify_1t_merkle_ms": [
-        0.433364,
-        0.425741,
-        0.437159
+        0.098548,
+        0.098908,
+        0.097633
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.5709559999999999,
-        0.5792320000000001,
-        0.569668
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.641771,
-        0.660177,
-        0.631691
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.710417,
-        0.959799,
-        0.775571
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.87335,
-        0.751164,
-        0.731677
+        0.190941,
+        0.190325,
+        0.190166
       ],
       "raw_peak_rss_after_commit_mib": [
-        9742.6484375,
-        9742.59765625,
-        9742.7734375
+        9738.94921875,
+        9738.61328125,
+        9738.81640625
       ],
       "raw_peak_rss_total_mib": [
-        222787.39453125,
-        222780.80859375,
-        222789.01171875
+        26466.7421875,
+        26468.05859375,
+        26471.6875
       ],
       "raw_completeness_ok": [
         true,
@@ -3547,7 +3163,7 @@
       "target": 101,
       "g": 106,
       "z": 8,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "1,8,12,16,19",
       "b_schedule": "4,4,4,4,4",
       "logn_schedule": "25,28,28,28,27",
@@ -3562,67 +3178,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 265,
       "measured_commit_bytes": 968,
-      "measured_open_bytes_median": 187104,
-      "measured_total_bytes_median": 188072,
-      "measured_total_kib_median": 183.6640625,
+      "measured_open_bytes_median": 187488,
+      "measured_total_bytes_median": 188456,
+      "measured_total_kib_median": 184.0390625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 6464.781491,
-      "commit_encoding_ms": 3270.342534,
-      "commit_merkle_ms": 589.665381,
-      "commit_initial_eval_ms": 2604.7383440000003,
-      "open_total_ms": 137307.14223499998,
-      "open_folds_ms": 9855.032543,
-      "open_sumcheck_ms": 274.929469,
-      "open_reencoding_ms": 93236.997829,
-      "open_reencoding_ntt_ms": 67935.614307,
-      "open_reencoding_merkle_ms": 25494.446137,
-      "open_reencoding_eval_ms": 68.407811,
-      "open_multiproof_ms": 4206.657624,
-      "prover_commit_plus_open_ms": 145525.15226399997,
-      "verify_1t_total_ms": 2.865594,
-      "verify_1t_parse_transcript_ms": 0.7482059999999999,
-      "verify_1t_merkle_ms": 0.959609,
-      "verify_1t_domain_ops_ms": 1.136409,
-      "verify_32t_total_ms": 5.030225,
-      "verify_32t_parse_transcript_ms": 1.842827,
-      "verify_32t_merkle_ms": 2.3025900000000004,
-      "verify_32t_domain_ops_ms": 0.782097,
-      "verify_merkle_nodes_median": 4442,
-      "verify_merkle_perms_median": 9366,
+      "commit_total_ms": 3513.424605,
+      "commit_encoding_ms": 2742.573143,
+      "commit_merkle_ms": 121.723421,
+      "commit_initial_eval_ms": 649.60125,
+      "open_total_ms": 66831.551395,
+      "open_folds_ms": 4558.600685000001,
+      "open_sumcheck_ms": 309.892902,
+      "open_reencoding_ms": 59580.20413899998,
+      "open_reencoding_ntt_ms": 50039.03641473258,
+      "open_reencoding_merkle_ms": 9588.915785535366,
+      "open_reencoding_eval_ms": 20.371895,
+      "open_multiproof_ms": 682.6935370000001,
+      "prover_commit_plus_open_ms": 70339.650911,
+      "verify_1t_total_ms": 0.682747,
+      "verify_1t_parse_transcript_ms": 0.0946875,
+      "verify_1t_merkle_ms": 0.183715,
+      "verify_1t_domain_ops_ms": 0.4036855,
+      "verify_merkle_nodes_median": 4454,
+      "verify_merkle_perms_median": 9390,
       "verify_fs_hash_calls_median": 319,
       "verify_fs_perms_median": 619,
-      "verify_total_hashes_median": 4761,
-      "verify_total_perms_median": 9985,
-      "verify_hashes_x1e3": 4.761,
-      "verify_perms_x1e3": 9.985,
-      "peak_rss_after_commit_mib": 12390.0,
-      "peak_rss_total_mib": 220255.5234375,
+      "verify_total_hashes_median": 4773,
+      "verify_total_perms_median": 10009,
+      "verify_hashes_x1e3": 4.773,
+      "verify_perms_x1e3": 10.009,
+      "peak_rss_after_commit_mib": 8294.0,
+      "peak_rss_total_mib": 24024.3359375,
       "raw_commit_ms": [
-        8218.010029000001,
-        6292.248129,
-        6464.781491
+        3513.424605,
+        3527.4788080000003,
+        3508.099516
       ],
       "raw_open_ms": [
-        137307.14223499998,
-        140059.067604,
-        136637.63211099998
+        66809.012303,
+        66979.514484,
+        66831.551395
       ],
       "raw_verify_1t_ms": [
-        2.951844,
-        2.865594,
-        2.738315
-      ],
-      "raw_verify_32t_ms": [
-        4.622928,
-        5.137575,
-        5.030225
+        0.683738,
+        0.682747,
+        0.681451
       ],
       "raw_total_bytes": [
         188072,
-        188104,
-        187624
+        188456,
+        188776
       ],
       "raw_seeds": [
         5906189436789523201,
@@ -3636,103 +3243,88 @@
       ],
       "raw_open_bytes": [
         187104,
-        187136,
-        186656
+        187488,
+        187808
       ],
       "raw_commit_encoding_ms": [
-        4907.118839,
-        3213.999222,
-        3270.342534
+        2742.573143,
+        2750.398204,
+        2736.806677
       ],
       "raw_commit_merkle_ms": [
-        696.404093,
-        564.178348,
-        589.665381
+        122.207673,
+        121.723421,
+        121.668769
       ],
       "raw_commit_initial_eval_ms": [
-        2614.439727,
-        2514.030058,
-        2604.7383440000003
+        648.616858,
+        655.323432,
+        649.60125
       ],
       "raw_open_folds_ms": [
-        9886.917048999998,
-        9639.041086000005,
-        9855.032543
+        4559.347007999999,
+        4555.5991239999985,
+        4558.600685000001
       ],
       "raw_open_sumcheck_ms": [
-        274.929469,
-        266.37685,
-        276.019647
+        309.892902,
+        309.74021000000005,
+        310.167298
       ],
       "raw_open_reencoding_ms": [
-        93236.997829,
-        95724.82529100002,
-        92619.272965
+        59554.16809499999,
+        59750.49254299999,
+        59580.20413899998
       ],
       "raw_open_reencoding_ntt_ms": [
-        67935.614307,
-        70162.47111500001,
-        66947.69492899999
+        49944.89604046462,
+        50127.15555900748,
+        50039.03641473258
       ],
       "raw_open_reencoding_merkle_ms": [
-        25217.280674,
-        25494.446137,
-        25603.170225
+        9588.915785535366,
+        9602.965088992514,
+        9520.738019267394
       ],
       "raw_open_reencoding_eval_ms": [
-        84.102848,
-        67.908039,
-        68.407811
+        20.356269,
+        20.371895,
+        20.429705
       ],
       "raw_open_multiproof_ms": [
-        4180.058827,
-        4221.573408,
-        4206.657624
+        688.515571,
+        682.6935370000001,
+        679.111901
       ],
       "raw_prover_total_ms": [
-        145525.15226399997,
-        146351.315733,
-        143102.413602
+        70322.436908,
+        70506.993292,
+        70339.650911
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.817326,
-        0.7482059999999999,
-        0.6614359999999999
+        0.0946875,
+        0.094217,
+        0.096432
       ],
       "raw_verify_1t_merkle_ms": [
-        0.977688,
-        0.959609,
-        0.955028
+        0.184385,
+        0.183715,
+        0.1828845
       ],
       "raw_verify_1t_domain_ops_ms": [
-        1.136409,
-        1.1389900000000002,
-        1.10126
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.858215,
-        1.809475,
-        1.842827
-      ],
-      "raw_verify_32t_merkle_ms": [
-        2.1455379999999997,
-        2.3025900000000004,
-        2.369891
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.5871449999999999,
-        0.973139,
-        0.782097
+        0.4036855,
+        0.40385,
+        0.4016145
       ],
       "raw_peak_rss_after_commit_mib": [
-        12390.0,
-        12390.0,
-        12384.0
+        8298.0,
+        8290.0,
+        8294.0
       ],
       "raw_peak_rss_total_mib": [
-        220255.5234375,
-        220255.8828125,
-        220243.328125
+        24024.3359375,
+        24023.25,
+        24024.49609375
       ],
       "raw_completeness_ok": [
         true,
@@ -3762,12 +3354,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.0041284539225,
+      "security_bits_analytic": 100.00412845392248,
       "ext_degree": 3,
       "target": 100,
       "g": 109,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "2,9,13,16,21",
       "b_schedule": "5,4,4,4,4",
       "logn_schedule": "25,28,28,27,28",
@@ -3782,67 +3374,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 190,
       "measured_commit_bytes": 752,
-      "measured_open_bytes_median": 139600,
-      "measured_total_bytes_median": 140352,
-      "measured_total_kib_median": 137.0625,
+      "measured_open_bytes_median": 139088,
+      "measured_total_bytes_median": 139840,
+      "measured_total_kib_median": 136.5625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 7744.575005,
-      "commit_encoding_ms": 5027.989015,
-      "commit_merkle_ms": 744.28459,
-      "commit_initial_eval_ms": 1951.096958,
-      "open_total_ms": 129060.939571,
-      "open_folds_ms": 8151.118073999999,
-      "open_sumcheck_ms": 265.863206,
-      "open_reencoding_ms": 87263.510389,
-      "open_reencoding_ntt_ms": 61984.245835,
-      "open_reencoding_merkle_ms": 25243.387547,
-      "open_reencoding_eval_ms": 35.823439,
-      "open_multiproof_ms": 8437.944126,
-      "prover_commit_plus_open_ms": 136766.499281,
-      "verify_1t_total_ms": 1.761976,
-      "verify_1t_parse_transcript_ms": 0.517115,
-      "verify_1t_merkle_ms": 0.667126,
-      "verify_1t_domain_ops_ms": 0.564095,
-      "verify_32t_total_ms": 2.924077,
-      "verify_32t_parse_transcript_ms": 1.124251,
-      "verify_32t_merkle_ms": 1.011549,
-      "verify_32t_domain_ops_ms": 0.6923670000000001,
-      "verify_merkle_nodes_median": 2970,
-      "verify_merkle_perms_median": 6463,
-      "verify_fs_hash_calls_median": 262,
-      "verify_fs_perms_median": 509,
-      "verify_total_hashes_median": 3232,
-      "verify_total_perms_median": 6972,
-      "verify_hashes_x1e3": 3.232,
-      "verify_perms_x1e3": 6.972,
-      "peak_rss_after_commit_mib": 14374.0,
-      "peak_rss_total_mib": 224451.73828125,
+      "commit_total_ms": 5665.043887999999,
+      "commit_encoding_ms": 4961.847721,
+      "commit_merkle_ms": 197.494812,
+      "commit_initial_eval_ms": 505.82814,
+      "open_total_ms": 55157.461242,
+      "open_folds_ms": 4014.141598,
+      "open_sumcheck_ms": 311.105983,
+      "open_reencoding_ms": 48898.93437000001,
+      "open_reencoding_ntt_ms": 39726.26792043651,
+      "open_reencoding_merkle_ms": 9166.35505892281,
+      "open_reencoding_eval_ms": 10.487177000000004,
+      "open_multiproof_ms": 641.253999,
+      "prover_commit_plus_open_ms": 60822.50513,
+      "verify_1t_total_ms": 0.4289735,
+      "verify_1t_parse_transcript_ms": 0.0839115,
+      "verify_1t_merkle_ms": 0.1333725,
+      "verify_1t_domain_ops_ms": 0.21138999999999997,
+      "verify_merkle_nodes_median": 2954,
+      "verify_merkle_perms_median": 6431,
+      "verify_fs_hash_calls_median": 261,
+      "verify_fs_perms_median": 508,
+      "verify_total_hashes_median": 3215,
+      "verify_total_perms_median": 6939,
+      "verify_hashes_x1e3": 3.215,
+      "verify_perms_x1e3": 6.939,
+      "peak_rss_after_commit_mib": 12326.0,
+      "peak_rss_total_mib": 27867.76171875,
       "raw_commit_ms": [
-        7705.55971,
-        7955.951343,
-        7744.575005
+        5665.043887999999,
+        5669.1920549999995,
+        5640.048938
       ],
       "raw_open_ms": [
-        129060.939571,
-        127610.577106,
-        129071.947223
+        55157.461242,
+        55730.454283,
+        54546.782124000005
       ],
       "raw_verify_1t_ms": [
-        1.761186,
-        1.798847,
-        1.761976
-      ],
-      "raw_verify_32t_ms": [
-        2.924077,
-        2.782196,
-        2.992318
+        0.431144,
+        0.425789,
+        0.4289735
       ],
       "raw_total_bytes": [
-        140416,
-        140224,
-        140352
+        139840,
+        139648,
+        140064
       ],
       "raw_seeds": [
         5906189436789588737,
@@ -3855,104 +3438,89 @@
         752
       ],
       "raw_open_bytes": [
-        139664,
-        139472,
-        139600
+        139088,
+        138896,
+        139312
       ],
       "raw_commit_encoding_ms": [
-        5027.989015,
-        5267.85209,
-        4967.881187999999
+        4961.847721,
+        4965.087055999999,
+        4937.000805000001
       ],
       "raw_commit_merkle_ms": [
-        726.440295,
-        744.28459,
-        768.360415
+        197.494812,
+        197.85223699999997,
+        197.190952
       ],
       "raw_commit_initial_eval_ms": [
-        1951.096958,
-        1943.756222,
-        2008.289831
+        505.678195,
+        506.215631,
+        505.82814
       ],
       "raw_open_folds_ms": [
-        8151.118073999999,
-        8036.668264,
-        8206.484408999999
+        4012.462262,
+        4014.141598,
+        4015.065516000001
       ],
       "raw_open_sumcheck_ms": [
-        265.863206,
-        264.572489,
-        271.48688
+        311.02203299999985,
+        311.105983,
+        312.230149
       ],
       "raw_open_reencoding_ms": [
-        87263.510389,
-        86198.419437,
-        87371.496139
+        48898.93437000001,
+        49449.749336999965,
+        48276.00633300001
       ],
       "raw_open_reencoding_ntt_ms": [
-        61984.245835,
-        60536.912778,
-        62297.695197
+        39726.26792043651,
+        40262.173768554334,
+        39099.0634040772
       ],
       "raw_open_reencoding_merkle_ms": [
-        25243.387547,
-        25626.830385,
-        25037.977503
+        9162.179272563497,
+        9177.138763445637,
+        9166.35505892281
       ],
       "raw_open_reencoding_eval_ms": [
-        35.877007,
-        34.67627400000001,
-        35.823439
+        10.487177000000004,
+        10.436805,
+        10.58787
       ],
       "raw_open_multiproof_ms": [
-        8437.944126,
-        8446.323745,
-        8404.650456
+        640.972148,
+        641.253999,
+        643.6537030000002
       ],
       "raw_prover_total_ms": [
-        136766.499281,
-        135566.528449,
-        136816.522228
+        60822.50513,
+        61399.646338,
+        60186.831062000005
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.515314,
-        0.537935,
-        0.517115
+        0.0839115,
+        0.083437,
+        0.084107
       ],
       "raw_verify_1t_merkle_ms": [
-        0.667126,
-        0.675296,
-        0.660876
+        0.1333725,
+        0.1301875,
+        0.1334025
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.558974,
-        0.565616,
-        0.564095
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        1.1691710000000002,
-        1.106671,
-        1.124251
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.011549,
-        0.977049,
-        1.129501
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.6923670000000001,
-        0.646286,
-        0.702066
+        0.2133595,
+        0.21138999999999997,
+        0.21097499999999997
       ],
       "raw_peak_rss_after_commit_mib": [
-        14374.0,
-        14378.0,
-        14372.0
+        12328.0,
+        12326.0,
+        12326.0
       ],
       "raw_peak_rss_total_mib": [
-        224470.171875,
-        224451.73828125,
-        224444.42578125
+        27867.76171875,
+        27864.8125,
+        27869.42578125
       ],
       "raw_completeness_ok": [
         true,
@@ -3972,7 +3540,7 @@
     },
     {
       "config_name": "cap128_m28_r8_e3",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -3987,7 +3555,7 @@
       "target": 100,
       "g": 110,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "3,9,13,17,21",
       "b_schedule": "5,4,4,4,4",
       "logn_schedule": "26,28,28,28,28",
@@ -4002,67 +3570,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 390,
       "measured_commit_bytes": 392,
-      "measured_open_bytes_median": 120776,
-      "measured_total_bytes_median": 121168,
-      "measured_total_kib_median": 118.328125,
+      "measured_open_bytes_median": 121224,
+      "measured_total_bytes_median": 121616,
+      "measured_total_kib_median": 118.765625,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 12477.51143,
-      "commit_encoding_ms": 9949.069963,
-      "commit_merkle_ms": 1505.293765,
-      "commit_initial_eval_ms": 1009.965085,
-      "open_total_ms": 141341.490336,
-      "open_folds_ms": 5995.2690969999985,
-      "open_sumcheck_ms": 273.894067,
-      "open_reencoding_ms": 97424.327502,
-      "open_reencoding_ntt_ms": 68397.218421,
-      "open_reencoding_merkle_ms": 28992.590574,
-      "open_reencoding_eval_ms": 34.640417,
-      "open_multiproof_ms": 8268.408866000002,
-      "prover_commit_plus_open_ms": 155334.419834,
-      "verify_1t_total_ms": 2.202162,
-      "verify_1t_parse_transcript_ms": 1.144468,
-      "verify_1t_merkle_ms": 0.5722970000000001,
-      "verify_1t_domain_ops_ms": 0.452366,
-      "verify_32t_total_ms": 4.08342,
-      "verify_32t_parse_transcript_ms": 2.386096,
-      "verify_32t_merkle_ms": 0.978256,
-      "verify_32t_domain_ops_ms": 0.676232,
-      "verify_merkle_nodes_median": 2580,
-      "verify_merkle_perms_median": 5612,
+      "commit_total_ms": 10309.639403,
+      "commit_encoding_ms": 9671.081206,
+      "commit_merkle_ms": 391.694087,
+      "commit_initial_eval_ms": 247.802809,
+      "open_total_ms": 55354.0801,
+      "open_folds_ms": 3445.9645899999996,
+      "open_sumcheck_ms": 312.66189299999996,
+      "open_reencoding_ms": 49639.58318699999,
+      "open_reencoding_ntt_ms": 40195.01080970906,
+      "open_reencoding_merkle_ms": 9442.467838522589,
+      "open_reencoding_eval_ms": 10.335931,
+      "open_multiproof_ms": 643.79124,
+      "prover_commit_plus_open_ms": 65663.719503,
+      "verify_1t_total_ms": 0.364337,
+      "verify_1t_parse_transcript_ms": 0.0791215,
+      "verify_1t_merkle_ms": 0.1169575,
+      "verify_1t_domain_ops_ms": 0.167178,
+      "verify_merkle_nodes_median": 2594,
+      "verify_merkle_perms_median": 5640,
       "verify_fs_hash_calls_median": 410,
       "verify_fs_perms_median": 621,
-      "verify_total_hashes_median": 2990,
-      "verify_total_perms_median": 6233,
-      "verify_hashes_x1e3": 2.99,
-      "verify_perms_x1e3": 6.233,
-      "peak_rss_after_commit_mib": 22562.0,
-      "peak_rss_total_mib": 233688.51171875,
+      "verify_total_hashes_median": 3004,
+      "verify_total_perms_median": 6261,
+      "verify_hashes_x1e3": 3.004,
+      "verify_perms_x1e3": 6.261,
+      "peak_rss_after_commit_mib": 20520.0,
+      "peak_rss_total_mib": 37083.546875,
       "raw_commit_ms": [
-        10628.345661,
-        14995.111613,
-        12477.51143
+        10309.639403,
+        10314.629925,
+        10291.600053
       ],
       "raw_open_ms": [
-        141341.490336,
-        140339.308221,
-        143164.887629
+        55354.0801,
+        55691.553492,
+        55297.081217
       ],
       "raw_verify_1t_ms": [
-        2.176974,
-        2.202162,
-        2.218043
-      ],
-      "raw_verify_32t_ms": [
-        4.135537,
-        3.992094,
-        4.08342
+        0.362292,
+        0.364337,
+        0.368332
       ],
       "raw_total_bytes": [
-        121168,
-        121872,
-        121136
+        121072,
+        122032,
+        121616
       ],
       "raw_seeds": [
         5906189436789654273,
@@ -4075,104 +3634,89 @@
         392
       ],
       "raw_open_bytes": [
-        120776,
-        121480,
-        120744
+        120680,
+        121640,
+        121224
       ],
       "raw_commit_encoding_ms": [
-        8179.675178,
-        12457.072272,
-        9949.069963
+        9671.081206,
+        9673.65096,
+        9652.779288
       ],
       "raw_commit_merkle_ms": [
-        1454.940974,
-        1528.014802,
-        1505.293765
+        391.694087,
+        392.319765,
+        390.994265
       ],
       "raw_commit_initial_eval_ms": [
-        993.682415,
-        1009.965085,
-        1023.108589
+        246.84575,
+        248.628478,
+        247.802809
       ],
       "raw_open_folds_ms": [
-        5979.781138999998,
-        5995.2690969999985,
-        6016.671535
+        3445.9645899999996,
+        3456.2605900000003,
+        3444.376932
       ],
       "raw_open_sumcheck_ms": [
-        268.396199,
-        274.25123499999995,
-        273.894067
+        312.66189299999996,
+        311.7371330000001,
+        313.0931340000001
       ],
       "raw_open_reencoding_ms": [
-        97424.327502,
-        96232.432803,
-        99291.65575200002
+        49639.58318699999,
+        49985.57479500001,
+        49586.45330500001
       ],
       "raw_open_reencoding_ntt_ms": [
-        68397.218421,
-        67744.98863899999,
-        69166.46745200001
+        40239.86862391851,
+        40195.01080970906,
+        40133.64953547742
       ],
       "raw_open_reencoding_merkle_ms": [
-        28992.590574,
-        28451.779035,
-        30090.547883000003
+        9390.100651081477,
+        9779.96278229095,
+        9442.467838522589
       ],
       "raw_open_reencoding_eval_ms": [
-        34.51850699999999,
-        35.665129,
-        34.640417
+        9.613912,
+        10.601202999999998,
+        10.335931
       ],
       "raw_open_multiproof_ms": [
-        8268.408866000002,
-        8214.753028,
-        8297.798388
+        647.896866,
+        643.79124,
+        642.890864
       ],
       "raw_prover_total_ms": [
-        151969.835997,
-        155334.419834,
-        155642.39905900002
+        65663.719503,
+        66006.183417,
+        65588.68127
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        1.127825,
-        1.144468,
-        1.149824
+        0.0791215,
+        0.077181,
+        0.079557
       ],
       "raw_verify_1t_merkle_ms": [
-        0.572222,
-        0.58003,
-        0.5722970000000001
+        0.116342,
+        0.1169575,
+        0.120672
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.452366,
-        0.445462,
-        0.458241
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        2.386096,
-        2.3494509999999997,
-        2.3930610000000003
-      ],
-      "raw_verify_32t_merkle_ms": [
-        1.034219,
-        0.920347,
-        0.978256
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.663768,
-        0.686675,
-        0.676232
+        0.166388,
+        0.169488,
+        0.167178
       ],
       "raw_peak_rss_after_commit_mib": [
-        22562.0,
-        22558.0,
-        22562.0
+        20520.0,
+        20516.0,
+        20520.0
       ],
       "raw_peak_rss_total_mib": [
-        233692.265625,
-        233688.51171875,
-        233681.31640625
+        37081.71875,
+        37085.30078125,
+        37083.546875
       ],
       "raw_completeness_ok": [
         true,
@@ -4192,7 +3736,7 @@
     },
     {
       "config_name": "cap128_m28_r16_e3",
-      "is_core": false,
+      "is_core": true,
       "hash_backend": "BLAKE3",
       "prover_threads": 32,
       "reps": 3,
@@ -4202,12 +3746,12 @@
       "shrink": 0,
       "allow_large_lists": true,
       "pow_bits": 0,
-      "security_bits_analytic": 100.07898351875242,
+      "security_bits_analytic": 100.0789835187524,
       "ext_degree": 3,
       "target": 100,
       "g": 106,
       "z": 7,
-      "policy": "cap128",
+      "policy": "mem:128g",
       "r_schedule": "4,9,13,17,21",
       "b_schedule": "5,4,4,4,4",
       "logn_schedule": "27,28,28,28,28",
@@ -4222,67 +3766,58 @@
       "analytic_peak_ext_table_mib": 98304.0,
       "analytic_compressed_draws": 131,
       "measured_commit_bytes": 560,
-      "measured_open_bytes_median": 111888,
-      "measured_total_bytes_median": 112448,
-      "measured_total_kib_median": 109.8125,
+      "measured_open_bytes_median": 112208,
+      "measured_total_bytes_median": 112768,
+      "measured_total_kib_median": 110.125,
       "completeness_ok": true,
       "transcript_sync_ok": true,
       "proof_parse_ok": true,
-      "commit_total_ms": 22680.444717,
-      "commit_encoding_ms": 18344.226212,
-      "commit_merkle_ms": 2898.4659420000003,
-      "commit_initial_eval_ms": 1436.461796,
-      "open_total_ms": 141544.189534,
-      "open_folds_ms": 6820.998112,
-      "open_sumcheck_ms": 271.985945,
-      "open_reencoding_ms": 97156.851214,
-      "open_reencoding_ntt_ms": 67961.078588,
-      "open_reencoding_merkle_ms": 29018.013080999997,
-      "open_reencoding_eval_ms": 34.557709,
-      "open_multiproof_ms": 8172.883245999999,
-      "prover_commit_plus_open_ms": 164224.634251,
-      "verify_1t_total_ms": 1.376259,
-      "verify_1t_parse_transcript_ms": 0.365444,
-      "verify_1t_merkle_ms": 0.530872,
-      "verify_1t_domain_ops_ms": 0.452108,
-      "verify_32t_total_ms": 2.568891,
-      "verify_32t_parse_transcript_ms": 0.834604,
-      "verify_32t_merkle_ms": 0.898025,
-      "verify_32t_domain_ops_ms": 0.72868,
-      "verify_merkle_nodes_median": 2354,
-      "verify_merkle_perms_median": 5121,
+      "commit_total_ms": 20322.913377999997,
+      "commit_encoding_ms": 19182.391889,
+      "commit_merkle_ms": 780.8612830000001,
+      "commit_initial_eval_ms": 360.064587,
+      "open_total_ms": 56266.176127,
+      "open_folds_ms": 3672.906738,
+      "open_sumcheck_ms": 311.893518,
+      "open_reencoding_ms": 50316.54466500002,
+      "open_reencoding_ntt_ms": 40685.674950638546,
+      "open_reencoding_merkle_ms": 9620.733714361477,
+      "open_reencoding_eval_ms": 10.518201,
+      "open_multiproof_ms": 640.150728,
+      "prover_commit_plus_open_ms": 76596.521716,
+      "verify_1t_total_ms": 0.358906,
+      "verify_1t_parse_transcript_ms": 0.07537650000000001,
+      "verify_1t_merkle_ms": 0.115147,
+      "verify_1t_domain_ops_ms": 0.166983,
+      "verify_merkle_nodes_median": 2364,
+      "verify_merkle_perms_median": 5141,
       "verify_fs_hash_calls_median": 214,
       "verify_fs_perms_median": 442,
-      "verify_total_hashes_median": 2568,
-      "verify_total_perms_median": 5563,
-      "verify_hashes_x1e3": 2.568,
-      "verify_perms_x1e3": 5.563,
-      "peak_rss_after_commit_mib": 38948.0,
-      "peak_rss_total_mib": 252101.51171875,
+      "verify_total_hashes_median": 2578,
+      "verify_total_perms_median": 5583,
+      "verify_hashes_x1e3": 2.578,
+      "verify_perms_x1e3": 5.583,
+      "peak_rss_after_commit_mib": 38924.3984375,
+      "peak_rss_total_mib": 55523.015625,
       "raw_commit_ms": [
-        22680.444717,
-        21994.502827,
-        23865.437164
+        20322.913377999997,
+        20317.717706,
+        20330.345589
       ],
       "raw_open_ms": [
-        141544.189534,
-        141238.40077,
-        142449.612212
+        56008.82101,
+        56716.190454,
+        56266.176127
       ],
       "raw_verify_1t_ms": [
-        1.376259,
-        1.379796,
-        1.355864
-      ],
-      "raw_verify_32t_ms": [
-        2.568891,
-        2.672939,
-        2.348792
+        0.35919650000000003,
+        0.357286,
+        0.358906
       ],
       "raw_total_bytes": [
-        112448,
-        112992,
-        112128
+        112768,
+        112384,
+        113312
       ],
       "raw_seeds": [
         5906189436789719809,
@@ -4295,104 +3830,481 @@
         560
       ],
       "raw_open_bytes": [
-        111888,
-        112432,
-        111568
+        112208,
+        111824,
+        112752
       ],
       "raw_commit_encoding_ms": [
-        18344.226212,
-        17659.527308,
-        19541.493167
+        19182.391889,
+        19170.962209,
+        19190.362358
       ],
       "raw_commit_merkle_ms": [
-        2892.194399,
-        2898.4659420000003,
-        2930.588856
+        780.8612830000001,
+        786.3719729999999,
+        779.897571
       ],
       "raw_commit_initial_eval_ms": [
-        1443.977634,
-        1436.461796,
-        1393.30837
+        359.641437,
+        360.369253,
+        360.064587
       ],
       "raw_open_folds_ms": [
-        6837.165118999998,
-        6820.998112,
-        6817.473636999997
+        3648.016298000001,
+        3672.906738,
+        3674.535817
       ],
       "raw_open_sumcheck_ms": [
-        275.74979800000006,
-        271.52490500000005,
-        271.985945
+        310.7247060000001,
+        311.893518,
+        312.13155200000006
       ],
       "raw_open_reencoding_ms": [
-        97156.851214,
-        96763.369966,
-        98087.537185
+        50121.14133099999,
+        50791.46893900002,
+        50316.54466500002
       ],
       "raw_open_reencoding_ntt_ms": [
-        67961.078588,
-        67710.87906,
-        69315.573525
+        40552.540555578744,
+        41082.553385366184,
+        40685.674950638546
       ],
       "raw_open_reencoding_merkle_ms": [
-        29161.214917,
-        29018.013080999997,
-        28731.97941
+        9558.014106421257,
+        9698.397352633836,
+        9620.733714361477
       ],
       "raw_open_reencoding_eval_ms": [
-        34.557709,
-        34.477825,
-        39.98425
+        10.586669,
+        10.518201,
+        10.136
       ],
       "raw_open_multiproof_ms": [
-        8172.883245999999,
-        8175.794599,
-        8162.443008
+        639.0058700000001,
+        640.150728,
+        648.055953
       ],
       "raw_prover_total_ms": [
-        164224.634251,
-        163232.903597,
-        166315.049376
+        76331.734388,
+        77033.90816,
+        76596.521716
       ],
       "raw_verify_1t_parse_transcript_ms": [
-        0.364326,
-        0.374225,
-        0.365444
+        0.07537650000000001,
+        0.0744215,
+        0.077731
       ],
       "raw_verify_1t_merkle_ms": [
-        0.5373030000000001,
-        0.530872,
-        0.521821
+        0.115147,
+        0.115622,
+        0.113827
       ],
       "raw_verify_1t_domain_ops_ms": [
-        0.450179,
-        0.4539379999999999,
-        0.452108
-      ],
-      "raw_verify_32t_parse_transcript_ms": [
-        0.869248,
-        0.834604,
-        0.77177
-      ],
-      "raw_verify_32t_merkle_ms": [
-        0.803065,
-        1.076244,
-        0.898025
-      ],
-      "raw_verify_32t_domain_ops_ms": [
-        0.8603970000000001,
-        0.72868,
-        0.643285
+        0.168208,
+        0.166768,
+        0.166983
       ],
       "raw_peak_rss_after_commit_mib": [
-        38952.0,
-        38948.0,
-        38948.0
+        38924.3984375,
+        38924.66796875,
+        38924.23046875
       ],
       "raw_peak_rss_total_mib": [
-        252101.765625,
-        252099.10546875,
-        252101.51171875
+        55523.765625,
+        55515.71484375,
+        55523.015625
+      ],
+      "raw_completeness_ok": [
+        true,
+        true,
+        true
+      ],
+      "raw_transcript_sync_ok": [
+        true,
+        true,
+        true
+      ],
+      "raw_proof_parse_ok": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "config_name": "cap128_m30_r2_e3",
+      "is_core": true,
+      "hash_backend": "BLAKE3",
+      "prover_threads": 32,
+      "reps": 3,
+      "mode": "RBRKS",
+      "d": 30,
+      "r0_den": 2,
+      "shrink": 0,
+      "allow_large_lists": true,
+      "pow_bits": 0,
+      "security_bits_analytic": 100.04931886738107,
+      "ext_degree": 3,
+      "target": 101,
+      "g": 109,
+      "z": 7,
+      "policy": "mem:128g",
+      "r_schedule": "1,6,10,14,17,21",
+      "b_schedule": "4,4,4,4,4,3",
+      "logn_schedule": "27,28,28,28,27,28",
+      "first_radius_pct": 38.04999962449074,
+      "seed": null,
+      "analytic_total_kib": 215.4215428507009,
+      "analytic_commit_bytes": 1016,
+      "analytic_open_kib": 214.4293553507009,
+      "analytic_tree_nodes": 5338.239569348209,
+      "analytic_tree_perms": 5659.239481718234,
+      "analytic_init_table_mib": 16384.0,
+      "analytic_peak_ext_table_mib": 98304.0,
+      "analytic_compressed_draws": 521,
+      "measured_commit_bytes": 1016,
+      "measured_open_bytes_median": 219568,
+      "measured_total_bytes_median": 220584,
+      "measured_total_kib_median": 215.4140625,
+      "completeness_ok": true,
+      "transcript_sync_ok": true,
+      "proof_parse_ok": true,
+      "commit_total_ms": 14770.937613,
+      "commit_encoding_ms": 11572.278354,
+      "commit_merkle_ms": 476.649568,
+      "commit_initial_eval_ms": 2721.319001,
+      "open_total_ms": 110516.494581,
+      "open_folds_ms": 18279.364417000004,
+      "open_sumcheck_ms": 1205.7731589999996,
+      "open_reencoding_ms": 86242.90688699998,
+      "open_reencoding_ntt_ms": 73982.4670548636,
+      "open_reencoding_merkle_ms": 12223.021981796124,
+      "open_reencoding_eval_ms": 75.010863,
+      "open_multiproof_ms": 963.049767,
+      "prover_commit_plus_open_ms": 125287.43219400001,
+      "verify_1t_total_ms": 0.6669849999999999,
+      "verify_1t_parse_transcript_ms": 0.1081565,
+      "verify_1t_merkle_ms": 0.229529,
+      "verify_1t_domain_ops_ms": 0.32857000000000003,
+      "verify_merkle_nodes_median": 5338,
+      "verify_merkle_perms_median": 11253,
+      "verify_fs_hash_calls_median": 529,
+      "verify_fs_perms_median": 796,
+      "verify_total_hashes_median": 5867,
+      "verify_total_perms_median": 12049,
+      "verify_hashes_x1e3": 5.867,
+      "verify_perms_x1e3": 12.049,
+      "peak_rss_after_commit_mib": 33254.0,
+      "peak_rss_total_mib": 77807.015625,
+      "raw_commit_ms": [
+        14774.818758,
+        14770.937613,
+        14749.014139
+      ],
+      "raw_open_ms": [
+        110506.129924,
+        110516.494581,
+        110793.406399
+      ],
+      "raw_verify_1t_ms": [
+        0.669361,
+        0.66689,
+        0.6669849999999999
+      ],
+      "raw_total_bytes": [
+        220584,
+        220328,
+        221128
+      ],
+      "raw_seeds": [
+        5906189436823077633,
+        5906189436823077634,
+        5906189436823077635
+      ],
+      "raw_commit_bytes": [
+        1016,
+        1016,
+        1016
+      ],
+      "raw_open_bytes": [
+        219568,
+        219312,
+        220112
+      ],
+      "raw_commit_encoding_ms": [
+        11578.728426,
+        11572.278354,
+        11551.026791
+      ],
+      "raw_commit_merkle_ms": [
+        475.066056,
+        477.271587,
+        476.649568
+      ],
+      "raw_commit_initial_eval_ms": [
+        2720.9926960000003,
+        2721.370962,
+        2721.319001
+      ],
+      "raw_open_folds_ms": [
+        18266.689367999996,
+        18281.654782000005,
+        18279.364417000004
+      ],
+      "raw_open_sumcheck_ms": [
+        1203.184886,
+        1205.7731589999996,
+        1211.7812709999998
+      ],
+      "raw_open_reencoding_ms": [
+        86241.10840100002,
+        86242.90688699998,
+        86481.333602
+      ],
+      "raw_open_reencoding_ntt_ms": [
+        73943.30157920391,
+        73982.4670548636,
+        74077.15203983002
+      ],
+      "raw_open_reencoding_merkle_ms": [
+        12223.021981796124,
+        12184.85746913638,
+        12329.170699169974
+      ],
+      "raw_open_reencoding_eval_ms": [
+        74.78484,
+        75.58236300000002,
+        75.010863
+      ],
+      "raw_open_multiproof_ms": [
+        963.049767,
+        956.100758,
+        972.888746
+      ],
+      "raw_prover_total_ms": [
+        125280.94868199999,
+        125287.43219400001,
+        125542.420538
+      ],
+      "raw_verify_1t_parse_transcript_ms": [
+        0.1062865,
+        0.1081565,
+        0.108886
+      ],
+      "raw_verify_1t_merkle_ms": [
+        0.234544,
+        0.229529,
+        0.228924
+      ],
+      "raw_verify_1t_domain_ops_ms": [
+        0.328005,
+        0.32865,
+        0.32857000000000003
+      ],
+      "raw_peak_rss_after_commit_mib": [
+        33254.0,
+        33252.0,
+        33254.0
+      ],
+      "raw_peak_rss_total_mib": [
+        77805.9921875,
+        77815.87109375,
+        77807.015625
+      ],
+      "raw_completeness_ok": [
+        true,
+        true,
+        true
+      ],
+      "raw_transcript_sync_ok": [
+        true,
+        true,
+        true
+      ],
+      "raw_proof_parse_ok": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "config_name": "cap128_m30_r4_e3",
+      "is_core": true,
+      "hash_backend": "BLAKE3",
+      "prover_threads": 32,
+      "reps": 3,
+      "mode": "RBRKS",
+      "d": 30,
+      "r0_den": 4,
+      "shrink": 0,
+      "allow_large_lists": true,
+      "pow_bits": 0,
+      "security_bits_analytic": 100.18442165610708,
+      "ext_degree": 3,
+      "target": 101,
+      "g": 107,
+      "z": 8,
+      "policy": "mem:128g",
+      "r_schedule": "2,7,11,15,19",
+      "b_schedule": "5,4,4,4,5",
+      "logn_schedule": "27,28,28,28,27",
+      "first_radius_pct": 62.5,
+      "seed": null,
+      "analytic_total_kib": 161.05148313419232,
+      "analytic_commit_bytes": 776,
+      "analytic_open_kib": 160.29367063419232,
+      "analytic_tree_nodes": 3379.397608456379,
+      "analytic_tree_perms": 3702.397563343121,
+      "analytic_init_table_mib": 32768.0,
+      "analytic_peak_ext_table_mib": 98304.0,
+      "analytic_compressed_draws": 697,
+      "measured_commit_bytes": 776,
+      "measured_open_bytes_median": 164192,
+      "measured_total_bytes_median": 164968,
+      "measured_total_kib_median": 161.1015625,
+      "completeness_ok": true,
+      "transcript_sync_ok": true,
+      "proof_parse_ok": true,
+      "commit_total_ms": 24740.776344,
+      "commit_encoding_ms": 21911.282201,
+      "commit_merkle_ms": 781.485489,
+      "commit_initial_eval_ms": 2057.169713,
+      "open_total_ms": 95533.270032,
+      "open_folds_ms": 16038.618933999998,
+      "open_sumcheck_ms": 1199.7962920000002,
+      "open_reencoding_ms": 75136.76300799998,
+      "open_reencoding_ntt_ms": 63530.65806440567,
+      "open_reencoding_merkle_ms": 11578.37758180335,
+      "open_reencoding_eval_ms": 40.070149,
+      "open_multiproof_ms": 765.799066,
+      "prover_commit_plus_open_ms": 120292.809924,
+      "verify_1t_total_ms": 0.5794935000000001,
+      "verify_1t_parse_transcript_ms": 0.100506,
+      "verify_1t_merkle_ms": 0.1573695,
+      "verify_1t_domain_ops_ms": 0.3217045,
+      "verify_merkle_nodes_median": 3381,
+      "verify_merkle_perms_median": 7409,
+      "verify_fs_hash_calls_median": 647,
+      "verify_fs_perms_median": 951,
+      "verify_total_hashes_median": 4028,
+      "verify_total_perms_median": 8360,
+      "verify_hashes_x1e3": 4.028,
+      "verify_perms_x1e3": 8.36,
+      "peak_rss_after_commit_mib": 49380.0,
+      "peak_rss_total_mib": 94187.73828125,
+      "raw_commit_ms": [
+        24759.539892,
+        24740.776344,
+        24729.658740000003
+      ],
+      "raw_open_ms": [
+        95533.270032,
+        95718.032338,
+        95511.00022
+      ],
+      "raw_verify_1t_ms": [
+        0.577699,
+        0.5830635,
+        0.5794935000000001
+      ],
+      "raw_total_bytes": [
+        165640,
+        164968,
+        164840
+      ],
+      "raw_seeds": [
+        5906189436823143169,
+        5906189436823143170,
+        5906189436823143171
+      ],
+      "raw_commit_bytes": [
+        776,
+        776,
+        776
+      ],
+      "raw_open_bytes": [
+        164864,
+        164192,
+        164064
+      ],
+      "raw_commit_encoding_ms": [
+        21916.278311,
+        21911.282201,
+        21890.976947
+      ],
+      "raw_commit_merkle_ms": [
+        783.5100729999999,
+        781.124912,
+        781.485489
+      ],
+      "raw_commit_initial_eval_ms": [
+        2059.735167,
+        2048.35573,
+        2057.169713
+      ],
+      "raw_open_folds_ms": [
+        16038.618933999998,
+        16075.227032999996,
+        15966.997114999998
+      ],
+      "raw_open_sumcheck_ms": [
+        1201.9424949999998,
+        1199.2215179999994,
+        1199.7962920000002
+      ],
+      "raw_open_reencoding_ms": [
+        75066.15687400001,
+        75237.45127699999,
+        75136.76300799998
+      ],
+      "raw_open_reencoding_ntt_ms": [
+        63447.94746819667,
+        63612.83727568866,
+        63530.65806440567
+      ],
+      "raw_open_reencoding_merkle_ms": [
+        11578.37758180335,
+        11584.543852311324,
+        11565.95071159432
+      ],
+      "raw_open_reencoding_eval_ms": [
+        39.831824,
+        40.070149,
+        40.15423199999999
+      ],
+      "raw_open_multiproof_ms": [
+        764.4663549999999,
+        765.799066,
+        767.830179
+      ],
+      "raw_prover_total_ms": [
+        120292.809924,
+        120458.808682,
+        120240.65896
+      ],
+      "raw_verify_1t_parse_transcript_ms": [
+        0.1004915,
+        0.100506,
+        0.101556
+      ],
+      "raw_verify_1t_merkle_ms": [
+        0.15281699999999998,
+        0.1596525,
+        0.1573695
+      ],
+      "raw_verify_1t_domain_ops_ms": [
+        0.32353,
+        0.3217045,
+        0.320058
+      ],
+      "raw_peak_rss_after_commit_mib": [
+        49378.0,
+        49386.0,
+        49380.0
+      ],
+      "raw_peak_rss_total_mib": [
+        94187.73828125,
+        94186.94140625,
+        94189.69921875
       ],
       "raw_completeness_ok": [
         true,

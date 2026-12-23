@@ -6,7 +6,7 @@
 //! `DecodingRegime::Johnson` (Johnson bound only), with exact `BigUint` interactive RBRKS
 //! soundness verification (`sum(local_errors) <= 2^-security_bits`).
 
-use crate::algebra::field::{CUBIC_EXT_DEGREE, EXT_DEGREE, F};
+use crate::algebra::field::{BASE_BYTES, CUBIC_EXT_DEGREE, EXT_DEGREE};
 use crate::sift::params::certificates::certificates_for;
 use crate::sift::params::security::{
     analytic_auth, biguint_log2, comb_pow2_choose2, exact_security_bits, field_size_for_ext,
@@ -52,14 +52,16 @@ struct Cost3 {
     bytes: f64,
     nodes: f64,
     mult: u64,
+    prover_work: f64,
 }
 
 impl Cost3 {
     const fn terminal(ext: usize, z: usize) -> Self {
         Self {
-            bytes: (F::BYTES * ext * (1usize << z)) as f64,
+            bytes: (BASE_BYTES * ext * (1usize << z)) as f64,
             nodes: 0.0,
             mult: 0,
+            prover_work: 0.0,
         }
     }
 
@@ -68,11 +70,15 @@ impl Cost3 {
             bytes: self.bytes + other.bytes,
             nodes: self.nodes + other.nodes,
             mult: self.mult + other.mult,
+            prover_work: self.prover_work + other.prover_work,
         }
     }
 
-    fn score(self, weights: [u64; 2]) -> f64 {
-        self.bytes + self.nodes * (weights[0] as f64) + (self.mult as f64) * (weights[1] as f64)
+    fn score(self, weights: [u64; 2], prover_weight: f64) -> f64 {
+        self.bytes
+            + self.nodes * (weights[0] as f64)
+            + (self.mult as f64) * (weights[1] as f64)
+            + self.prover_work * prover_weight
     }
 }
 
@@ -379,7 +385,12 @@ fn finalize_plan(
 }
 
 /// Exact Stepping DP (`RateSchedule::Stepping { min_shrink }`), matching `search.py`.
-fn derive_stepping(params: &Params, ext: usize, min_shrink: usize) -> Result<Plan, PlanError> {
+fn derive_stepping(
+    params: &Params,
+    ext: usize,
+    min_shrink: usize,
+    prover_weight: f64,
+) -> Result<Plan, PlanError> {
     let base_target = params.security_bits + 6;
     let base_g = params.security_bits + 6;
 
@@ -406,6 +417,7 @@ fn derive_stepping(params: &Params, ext: usize, min_shrink: usize) -> Result<Pla
                 z: usize,
                 min_shrink: usize,
                 target: u32,
+                prover_weight: f64,
                 params: &Params,
                 ctx: &BudgetContext,
                 layer_cache: &mut HashMap<(usize, usize, usize), Vec<PlanStep>>,
@@ -435,12 +447,13 @@ fn derive_stepping(params: &Params, ext: usize, min_shrink: usize) -> Result<Pla
                                 z,
                                 min_shrink,
                                 target,
+                                prover_weight,
                                 params,
                                 ctx,
                                 layer_cache,
                                 memo,
                             ) {
-                                let sc = cand.0.score(params.weights);
+                                let sc = cand.0.score(params.weights, prover_weight);
                                 if sc < best_nxt_score {
                                     best_nxt_score = sc;
                                     best_nxt = Some(cand);
@@ -470,8 +483,15 @@ fn derive_stepping(params: &Params, ext: usize, min_shrink: usize) -> Result<Pla
 
                     for step in steps_at_layer.iter() {
                         let (bytes, nodes, mult) = step_local_cost(step, first, ctx.ext, z);
-                        let total = Cost3 { bytes, nodes, mult }.add(nxt_cost);
-                        let sc = total.score(params.weights);
+                        let prover_work = step.prover_work_gib_for_ext(first, ctx.ext);
+                        let total = Cost3 {
+                            bytes,
+                            nodes,
+                            mult,
+                            prover_work,
+                        }
+                        .add(nxt_cost);
+                        let sc = total.score(params.weights, prover_weight);
                         if sc < best_score {
                             best_score = sc;
                             let mut seq = Vec::with_capacity(1 + nxt_steps.len());
@@ -493,15 +513,16 @@ fn derive_stepping(params: &Params, ext: usize, min_shrink: usize) -> Result<Pla
                 z,
                 min_shrink,
                 target,
+                prover_weight,
                 params,
                 &ctx,
                 &mut layer_cache,
                 &mut memo,
             ) {
-                let sc = cost.score(params.weights);
+                let sc = cost.score(params.weights, prover_weight);
                 let replace = best_all
                     .as_ref()
-                    .is_none_or(|(best_c, _, _)| sc < best_c.score(params.weights));
+                    .is_none_or(|(best_c, _, _)| sc < best_c.score(params.weights, prover_weight));
                 if replace {
                     best_all = Some((cost, steps, z));
                 }
@@ -559,14 +580,14 @@ fn step_local_cost_cached(
     z: usize,
     auth_cache: &mut HashMap<(usize, usize), (f64, f64, f64)>,
 ) -> Cost3 {
-    let ext_bytes = F::BYTES * ext;
+    let ext_bytes = BASE_BYTES * ext;
     let big_b = 1usize << step.b;
     let u = step.log_n();
     let (v, side, nodes) = *auth_cache
         .entry((u, step.t))
         .or_insert_with(|| analytic_auth(u, step.t));
     let plain = step.h * (step.b + 1) + (2 + 2 * step.c) * step.b;
-    let elem_bytes = if is_first { F::BYTES } else { ext_bytes };
+    let elem_bytes = if is_first { BASE_BYTES } else { ext_bytes };
     let bytes = 32.0 * (1.0 + side) + (elem_bytes * big_b) as f64 * v + (ext_bytes * plain) as f64;
 
     let k_res = 1u64 << z;
@@ -587,7 +608,13 @@ fn step_local_cost_cached(
     mult += (step.t as u64) * (3 * ((step.d - step.b - z) as u64) + k_res - 1);
     mult += 3 * ((step.h + step.b * step.c + step.t + 1) as u64);
 
-    Cost3 { bytes, nodes, mult }
+    let prover_work = step.prover_work_gib_for_ext(is_first, ext);
+    Cost3 {
+        bytes,
+        nodes,
+        mult,
+        prover_work,
+    }
 }
 
 /// Evaluate all `target` budgets for a single `g` under `RateSchedule::Mem`.
@@ -597,8 +624,9 @@ fn derive_mem_for_g(
     max_table_bytes: u64,
     g: u32,
     target_candidates: &[u32],
+    prover_weight: f64,
 ) -> Option<(f64, Plan)> {
-    let ext_bytes = (F::BYTES * ext) as u64;
+    let ext_bytes = (BASE_BYTES * ext) as u64;
     let max_z = 9usize.min(params.num_variables.saturating_sub(1));
     let ctx = BudgetContext::new(ext, g, params.security_bits);
     let mut tmpl_cache: HashMap<(usize, usize, usize), Vec<AssistedTemplate>> = HashMap::new();
@@ -622,6 +650,7 @@ fn derive_mem_for_g(
                 max_table_bytes: u64,
                 ext_bytes: u64,
                 target: u32,
+                prover_weight: f64,
                 params: &Params,
                 ctx: &BudgetContext,
                 tmpl_cache: &mut HashMap<(usize, usize, usize), Vec<AssistedTemplate>>,
@@ -632,7 +661,7 @@ fn derive_mem_for_g(
                 if let Some(cached) = memo.get(&(d, r, first)) {
                     return cached.clone();
                 }
-                let elem_bytes = if first { F::BYTES as u64 } else { ext_bytes };
+                let elem_bytes = if first { BASE_BYTES as u64 } else { ext_bytes };
                 if d + r > 32 || ((1u64 << (d + r)) * elem_bytes) > max_table_bytes {
                     memo.insert((d, r, first), Vec::new());
                     return Vec::new();
@@ -650,7 +679,7 @@ fn derive_mem_for_g(
                         let tc = Cost3::terminal(ctx.ext, z);
                         vec![ParetoEntry {
                             cost: tc,
-                            score: tc.score(params.weights),
+                            score: tc.score(params.weights, prover_weight),
                             err_ratio: 0.0,
                             steps: Vec::new(),
                         }]
@@ -675,6 +704,7 @@ fn derive_mem_for_g(
                                 max_table_bytes,
                                 ext_bytes,
                                 target,
+                                prover_weight,
                                 params,
                                 ctx,
                                 tmpl_cache,
@@ -730,7 +760,7 @@ fn derive_mem_for_g(
                                 seq.extend(nxt.steps.iter().cloned());
                                 candidates.push(ParetoEntry {
                                     cost: tot_cost,
-                                    score: tot_cost.score(params.weights),
+                                    score: tot_cost.score(params.weights, prover_weight),
                                     err_ratio: tot_err,
                                     steps: seq,
                                 });
@@ -752,6 +782,7 @@ fn derive_mem_for_g(
                 max_table_bytes,
                 ext_bytes,
                 target,
+                prover_weight,
                 params,
                 &ctx,
                 &mut tmpl_cache,
@@ -786,8 +817,13 @@ fn derive_mem_for_g(
 ///
 /// Uses a Pareto frontier of `(cost, summed_error_ratio)` across `(target, g)` budgets and
 /// validates every winning candidate with exact ceiling-scaled `BigUint` soundness arithmetic.
-fn derive_mem(params: &Params, ext: usize, max_table_bytes: u64) -> Result<Plan, PlanError> {
-    let init_bytes = (1u64 << (params.num_variables + params.rate)) * (F::BYTES as u64);
+fn derive_mem(
+    params: &Params,
+    ext: usize,
+    max_table_bytes: u64,
+    prover_weight: f64,
+) -> Result<Plan, PlanError> {
+    let init_bytes = (1u64 << (params.num_variables + params.rate)) * (BASE_BYTES as u64);
     if init_bytes > max_table_bytes {
         return Err(PlanError(format!(
             "initial base table ({init_bytes} B) already exceeds memory budget ({max_table_bytes} B)"
@@ -810,7 +846,16 @@ fn derive_mem(params: &Params, ext: usize, max_table_bytes: u64) -> Result<Plan,
         params.security_bits + 2,
     ];
 
-    let eval_g = |&g: &u32| derive_mem_for_g(params, ext, max_table_bytes, g, &primary_targets);
+    let eval_g = |&g: &u32| {
+        derive_mem_for_g(
+            params,
+            ext,
+            max_table_bytes,
+            g,
+            &primary_targets,
+            prover_weight,
+        )
+    };
 
     #[cfg(feature = "parallel")]
     let results: Vec<Option<(f64, Plan)>> = g_candidates.par_iter().map(eval_g).collect();
@@ -832,7 +877,16 @@ fn derive_mem(params: &Params, ext: usize, max_table_bytes: u64) -> Result<Plan,
         params.security_bits + 4,
         params.security_bits + 6,
     ];
-    let eval_fb = |&g: &u32| derive_mem_for_g(params, ext, max_table_bytes, g, &fallback_targets);
+    let eval_fb = |&g: &u32| {
+        derive_mem_for_g(
+            params,
+            ext,
+            max_table_bytes,
+            g,
+            &fallback_targets,
+            prover_weight,
+        )
+    };
     #[cfg(feature = "parallel")]
     let fb_results: Vec<Option<(f64, Plan)>> = g_candidates.par_iter().map(eval_fb).collect();
     #[cfg(not(feature = "parallel"))]
@@ -852,8 +906,19 @@ fn derive_mem(params: &Params, ext: usize, max_table_bytes: u64) -> Result<Plan,
 }
 
 /// Derive an optimal, verified interactive RBRKS [`Plan`] for the requested [`Params`] and
-/// extension field degree `ext` (`2` for `K2`, `3` for `K3`).
+/// extension field degree `ext` (`2` for `K2`, `3` for `K3`), minimizing proof size when
+/// `params.weights == [0, 0]`.
 pub fn derive_plan(params: &Params, ext: usize) -> Result<Plan, PlanError> {
+    derive_plan_with_prover_weight(params, ext, 0.0)
+}
+
+/// Derive an optimal, verified interactive RBRKS [`Plan`] with an optional prover-work weight
+/// (`prover_weight` in bytes per GiB-equivalent of prover RS table work).
+pub fn derive_plan_with_prover_weight(
+    params: &Params,
+    ext: usize,
+    prover_weight: f64,
+) -> Result<Plan, PlanError> {
     if ext != EXT_DEGREE && ext != CUBIC_EXT_DEGREE {
         return Err(PlanError(format!(
             "unsupported extension degree {ext} (expected 2 or 3)"
@@ -874,9 +939,18 @@ pub fn derive_plan(params: &Params, ext: usize) -> Result<Plan, PlanError> {
             params.num_variables + params.rate
         )));
     }
+    if !prover_weight.is_finite() || prover_weight < 0.0 {
+        return Err(PlanError(format!(
+            "prover_weight must be finite and non-negative, got {prover_weight}"
+        )));
+    }
 
     match params.schedule {
-        RateSchedule::Stepping { min_shrink } => derive_stepping(params, ext, min_shrink),
-        RateSchedule::Mem { max_table_bytes } => derive_mem(params, ext, max_table_bytes),
+        RateSchedule::Stepping { min_shrink } => {
+            derive_stepping(params, ext, min_shrink, prover_weight)
+        }
+        RateSchedule::Mem { max_table_bytes } => {
+            derive_mem(params, ext, max_table_bytes, prover_weight)
+        }
     }
 }

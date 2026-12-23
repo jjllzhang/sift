@@ -5,7 +5,10 @@ use serde::Serialize;
 use sift::{
     DecodingRegime, Params, Plan, ProtocolConfig, RateSchedule,
     algebra::{
-        field::{CUBIC_EXT_DEGREE, EXT_DEGREE, ExtField, F, K2, K3},
+        field::{
+            CUBIC_EXT_DEGREE, EXT_DEGREE, ExtensionField, F, Goldilocks, K2, K3,
+            PrimeCharacteristicRing,
+        },
         poly::mle_f,
     },
     hash::{Blake3Backend, HashBackend, Sha3Backend},
@@ -66,6 +69,11 @@ struct Args {
     #[arg(long = "schedule", default_value = "stepping")]
     schedule: RateSchedule,
 
+    /// Optional prover-work weight in bytes per GiB-equivalent of prover RS table work
+    /// (0.0 = pure minimum proof size; e.g., 10.0-16.0 eliminates K2/K3 prover cliffs with <=1.7 KiB delta).
+    #[arg(long = "prover-weight", default_value_t = 0.0)]
+    prover_weight: f64,
+
     /// Optional path to an explicit JSON schedule file (overrides schedule derivation).
     #[arg(long = "plan")]
     plan_file: Option<PathBuf>,
@@ -73,10 +81,6 @@ struct Args {
     /// Optional Rayon worker thread count (effective when built with the `parallel` feature).
     #[arg(long = "threads")]
     threads: Option<usize>,
-
-    /// Run verifier in parallel mode (effective when built with the `parallel` feature).
-    #[arg(long = "parallel-verify", default_value_t = false)]
-    parallel_verify: bool,
 
     /// Deterministic seed (decimal or 0x hex) used to generate the witness and evaluation point.
     #[arg(long = "seed", value_parser = parse_u64_seed, default_value = "0x51f7")]
@@ -144,7 +148,6 @@ struct RunSummary {
     b_schedule: Vec<usize>,
     log_n_schedule: Vec<usize>,
     threads: usize,
-    parallel_verify: bool,
     verifier_reps: usize,
     seed: u64,
     analytic_total_kib: f64,
@@ -205,28 +208,16 @@ fn select_plan(args: &Args) -> Plan {
     };
 
     match args.field {
-        AvailableField::Goldilocks2 => Plan::derive(&params, EXT_DEGREE)
-            .unwrap_or_else(|e| panic!("failed to derive Goldilocks2 plan: {e}")),
-        AvailableField::Goldilocks3 => Plan::derive(&params, CUBIC_EXT_DEGREE)
-            .unwrap_or_else(|e| panic!("failed to derive Goldilocks3 plan: {e}")),
-        AvailableField::Auto => {
-            let p2 = Plan::derive(&params, EXT_DEGREE).ok();
-            let p3 = Plan::derive(&params, CUBIC_EXT_DEGREE).ok();
-            match (p2, p3) {
-                (Some(a), Some(b)) => {
-                    if a.cost[0] <= b.cost[0] {
-                        a
-                    } else {
-                        b
-                    }
-                }
-                (Some(a), None) => a,
-                (None, Some(b)) => b,
-                (None, None) => panic!(
-                    "no feasible schedule found over Goldilocks2 or Goldilocks3 for {params:?}"
-                ),
-            }
+        AvailableField::Goldilocks2 => {
+            Plan::derive_with_prover_weight(&params, EXT_DEGREE, args.prover_weight)
+                .unwrap_or_else(|e| panic!("failed to derive Goldilocks2 plan: {e}"))
         }
+        AvailableField::Goldilocks3 => {
+            Plan::derive_with_prover_weight(&params, CUBIC_EXT_DEGREE, args.prover_weight)
+                .unwrap_or_else(|e| panic!("failed to derive Goldilocks3 plan: {e}"))
+        }
+        AvailableField::Auto => Plan::derive_auto(&params, args.prover_weight)
+            .unwrap_or_else(|e| panic!("failed to derive Auto plan for {params:?}: {e}")),
     }
 }
 
@@ -266,23 +257,24 @@ fn main() {
     }
 }
 
-fn deterministic_point<E: ExtField>(d: usize, seed: u64) -> Vec<E> {
+fn deterministic_point<E: ExtensionField<Goldilocks>>(d: usize, seed: u64) -> Vec<E> {
     (0..d)
         .map(|i| {
             let mut limbs = [F::ZERO; CUBIC_EXT_DEGREE];
-            for (k, limb) in limbs.iter_mut().take(E::DEGREE).enumerate() {
+            for (k, limb) in limbs.iter_mut().take(E::DIMENSION).enumerate() {
                 let v = (i as u64 + 1)
                     .wrapping_mul(0x9e37_79b9_7f4a_7c15)
                     .wrapping_add((k as u64 + 7).wrapping_mul(0xbf58_476d_1ce4_e5b9))
                     ^ seed.rotate_left((k * 17 + i) as u32);
-                *limb = F::from_u64(v);
+                *limb = F::new(v);
             }
-            E::from_base_limbs(&limbs[..E::DEGREE])
+            E::from_basis_coefficients_slice(&limbs[..E::DIMENSION])
+                .expect("slice length equals E::DIMENSION")
         })
         .collect()
 }
 
-fn run_sift<H: HashBackend, E: ExtField>(
+fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
     args: &Args,
     plan: Plan,
     derive_time: std::time::Duration,
@@ -302,7 +294,7 @@ fn run_sift<H: HashBackend, E: ExtField>(
     let seed_mix = args.seed.wrapping_mul(0x94d0_49bb_1331_11eb);
     let witness: Vec<F> = (0..num_coeffs as u64)
         .map(|i| {
-            F::from_u64(
+            F::new(
                 i.wrapping_mul(0x517c_c1b7_2722_0a95)
                     .wrapping_add(seed_mix)
                     .wrapping_add(1),
@@ -342,13 +334,7 @@ fn run_sift<H: HashBackend, E: ExtField>(
     let t_verify = Instant::now();
     for _ in 0..reps {
         let vm = config
-            .verify_with_parallel(
-                &commitment_bytes,
-                &point,
-                value,
-                &proof_bytes,
-                args.parallel_verify,
-            )
+            .verify(&commitment_bytes, &point, value, &proof_bytes)
             .expect("verify failed");
         sum_parse_ms += vm.parse_and_transcript_ms;
         sum_merkle_ms += vm.merkle_verify_ms;
@@ -390,7 +376,6 @@ fn run_sift<H: HashBackend, E: ExtField>(
             b_schedule: plan_ref.steps.iter().map(|s| s.b).collect(),
             log_n_schedule: plan_ref.steps.iter().map(|s| s.log_n()).collect(),
             threads: active_threads(),
-            parallel_verify: args.parallel_verify && cfg!(feature = "parallel"),
             verifier_reps: reps,
             seed: args.seed,
             analytic_total_kib: analytic.expected_total_kib,
