@@ -1,6 +1,9 @@
 //! Commitment, proof, error, and instrumentation types for Sift.
 
-use crate::algebra::field::{ExtField, F, FieldError, K};
+use crate::algebra::field::{
+    ExtensionField, F, FieldError, Goldilocks, K, ext_bytes, ext_extend_le, ext_from_le_slice,
+    f_to_le_bytes,
+};
 use crate::hash::{Digest, HashBackend};
 use crate::merkle::MerkleTree;
 use crate::sift::params::{Plan, PlanError};
@@ -61,12 +64,12 @@ impl From<PlanError> for PcsError {
     }
 }
 
-pub(crate) fn check_plan_ext<E: ExtField>(plan: &Plan) -> Result<(), PcsError> {
-    if plan.ext != E::DEGREE {
+pub(crate) fn check_plan_ext<E: ExtensionField<Goldilocks>>(plan: &Plan) -> Result<(), PcsError> {
+    if plan.ext != E::DIMENSION {
         return Err(PcsError::Plan(PlanError(format!(
             "plan extension degree {} does not match field degree {}",
             plan.ext,
-            E::DEGREE
+            E::DIMENSION
         ))));
     }
     Ok(())
@@ -83,7 +86,7 @@ pub(crate) fn hex_digest(d: &Digest) -> String {
 
 /// Public commitment `cm = (R_0, (v_i^{(0)})_{i=1}^{h_0})`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commitment<E: ExtField = K> {
+pub struct Commitment<E: ExtensionField<Goldilocks> = K> {
     pub root: Digest,
     pub evals: Vec<E>,
 }
@@ -94,17 +97,17 @@ impl Commitment<K> {
     }
 }
 
-impl<E: ExtField> Commitment<E> {
+impl<E: ExtensionField<Goldilocks>> Commitment<E> {
     pub fn expected_bytes_ext(plan: &Plan) -> usize {
-        32 + E::BYTES * plan.steps[0].h
+        32 + ext_bytes::<E>() * plan.steps[0].h
     }
 
-    /// Canonical zero-framing serialization: 32-byte root followed by `h_0 * E::BYTES` LE elements.
+    /// Canonical zero-framing serialization: 32-byte root followed by `h_0 * ext_bytes::<E>()` LE elements.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(32 + self.evals.len() * E::BYTES);
+        let mut out = Vec::with_capacity(32 + self.evals.len() * ext_bytes::<E>());
         out.extend_from_slice(&self.root);
         for &v in &self.evals {
-            v.extend_le(&mut out);
+            ext_extend_le(v, &mut out);
         }
         out
     }
@@ -122,17 +125,18 @@ impl<E: ExtField> Commitment<E> {
         let mut root = [0u8; 32];
         root.copy_from_slice(&bytes[0..32]);
         let h0 = plan.steps[0].h;
+        let eb = ext_bytes::<E>();
         let mut evals = Vec::with_capacity(h0);
         for i in 0..h0 {
-            let off = 32 + i * E::BYTES;
-            evals.push(E::from_le_slice(&bytes[off..off + E::BYTES])?);
+            let off = 32 + i * eb;
+            evals.push(ext_from_le_slice::<E>(&bytes[off..off + eb])?);
         }
         Ok(Self { root, evals })
     }
 }
 
 /// Private prover state produced by `commit` and reused across `open` calls.
-pub struct ProverState<H: HashBackend, E: ExtField = K> {
+pub struct ProverState<H: HashBackend, E: ExtensionField<Goldilocks> = K> {
     pub plan: Plan,
     pub params_hash: Digest,
     pub params_id: [u8; 8],
@@ -145,7 +149,7 @@ pub struct ProverState<H: HashBackend, E: ExtField = K> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FoldRoundMsg<E: ExtField = K> {
+pub struct FoldRoundMsg<E: ExtensionField<Goldilocks> = K> {
     pub h0: E,
     pub h2: E,
     pub slopes: Vec<E>,
@@ -153,7 +157,7 @@ pub struct FoldRoundMsg<E: ExtField = K> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockMsg<E: ExtField = K> {
+pub struct BlockMsg<E: ExtensionField<Goldilocks> = K> {
     /// `None` for block 0 (stored in `Commitment`); `Some(R_iota)` for `iota >= 1`.
     pub root: Option<Digest>,
     /// Empty for block 0 (stored in `Commitment`); `h_iota` elements for `iota >= 1`.
@@ -162,7 +166,7 @@ pub struct BlockMsg<E: ExtField = K> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BlockOpening<E: ExtField = K> {
+pub enum BlockOpening<E: ExtensionField<Goldilocks> = K> {
     Base {
         columns: Vec<Vec<F>>,
         siblings: Vec<Digest>,
@@ -175,13 +179,13 @@ pub enum BlockOpening<E: ExtField = K> {
 
 /// Opening proof `pi` (direct terminal verification against explicit `terminal_g in E^{2^z}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proof<E: ExtField = K> {
+pub struct Proof<E: ExtensionField<Goldilocks> = K> {
     pub blocks: Vec<BlockMsg<E>>,
     pub terminal_g: Vec<E>,
     pub openings: Vec<BlockOpening<E>>,
 }
 
-impl<E: ExtField> Proof<E> {
+impl<E: ExtensionField<Goldilocks>> Proof<E> {
     /// Canonical zero-framing serialization matching the analytic communication cost model.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(200 * 1024);
@@ -190,29 +194,29 @@ impl<E: ExtField> Proof<E> {
                 out.extend_from_slice(root);
             }
             for &v in &blk.init_evals {
-                v.extend_le(&mut out);
+                ext_extend_le(v, &mut out);
             }
             for fold in &blk.folds {
-                fold.h0.extend_le(&mut out);
-                fold.h2.extend_le(&mut out);
+                ext_extend_le(fold.h0, &mut out);
+                ext_extend_le(fold.h2, &mut out);
                 for &s in &fold.slopes {
-                    s.extend_le(&mut out);
+                    ext_extend_le(s, &mut out);
                 }
                 for &(p0, p1) in &fold.fresh_pairs {
-                    p0.extend_le(&mut out);
-                    p1.extend_le(&mut out);
+                    ext_extend_le(p0, &mut out);
+                    ext_extend_le(p1, &mut out);
                 }
             }
         }
         for &g in &self.terminal_g {
-            g.extend_le(&mut out);
+            ext_extend_le(g, &mut out);
         }
         for opening in &self.openings {
             match opening {
                 BlockOpening::Base { columns, siblings } => {
                     for col in columns {
                         for &v in col {
-                            out.extend_from_slice(&v.to_le_bytes());
+                            out.extend_from_slice(&f_to_le_bytes(v));
                         }
                     }
                     for sib in siblings {
@@ -222,7 +226,7 @@ impl<E: ExtField> Proof<E> {
                 BlockOpening::Ext { columns, siblings } => {
                     for col in columns {
                         for &v in col {
-                            v.extend_le(&mut out);
+                            ext_extend_le(v, &mut out);
                         }
                     }
                     for sib in siblings {

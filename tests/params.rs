@@ -148,3 +148,32 @@ fn rejects_terminal_sumcheck_and_mca_tail_plans() {
     assert!(serde_json::from_str::<PlanStep>(j_json).is_err());
     let _ = BlockKind::D;
 }
+
+#[test]
+fn prover_weighted_derivation_and_auto_select_valid_lower_work_plans() {
+    let p_22_1 = Params::mem_128g(22, 1);
+    let base_k3 = Plan::derive(&p_22_1, 3).expect("base K3 derive must succeed");
+    let w0_k3 = Plan::derive_with_prover_weight(&p_22_1, 3, 0.0)
+        .expect("prover_weight=0 must match Plan::derive");
+    assert_eq!(w0_k3.canonical_bytes(), base_k3.canonical_bytes());
+
+    let auto_w0 = Plan::derive_auto(&p_22_1, 0.0).expect("auto w=0 must succeed");
+    assert_eq!(auto_w0.ext, 3);
+    assert!(auto_w0.prover_work_gib() > 50.0);
+
+    // A modest prover weight avoids the 40x K3 cliff on d=22, r=1 while staying >=100-bit sound.
+    let auto_weighted = Plan::derive_auto(&p_22_1, 32.0).expect("auto weighted must succeed");
+    auto_weighted
+        .validate()
+        .expect("weighted auto plan must validate");
+    assert_eq!(auto_weighted.ext, 2);
+    assert!(auto_weighted.prover_work_gib() < auto_w0.prover_work_gib() * 0.25);
+    assert!(exact_security_bits(&auto_weighted).unwrap() >= 100.0);
+
+    // For d=28, r=4 where K2 is infeasible, derive_auto must cleanly pick a valid K3 plan.
+    let p_28_4 = Params::mem_128g(28, 4);
+    let auto_28_4 = Plan::derive_auto(&p_28_4, 32.0).expect("d=28 r=4 auto must succeed");
+    auto_28_4.validate().expect("d=28 r=4 plan must validate");
+    assert_eq!(auto_28_4.ext, 3);
+    assert!(exact_security_bits(&auto_28_4).unwrap() >= 100.0);
+}

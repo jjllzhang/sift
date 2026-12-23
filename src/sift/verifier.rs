@@ -1,10 +1,13 @@
 //! Sift sublinear verifier with canonical proof parsing, Merkle multiproof verification,
 //! and direct terminal checking.
 
-use crate::algebra::field::{ExtField, F, K, verify_field_parameters};
-use crate::algebra::ntt::horner_k_at_base;
+use crate::algebra::field::{
+    BASE_BYTES, ExtensionField, F, Goldilocks, K, PrimeCharacteristicRing, ext_bytes,
+    ext_from_le_slice, f_from_le_slice, lerp, two_adic_root_of_unity, verify_field_parameters,
+};
+use crate::algebra::ntt::horner_k_at_base_batch;
 use crate::algebra::poly::{
-    DeferredKind, DeferredTerm, dot_col_f, dot_col_k, eq_table, eval_deferred_direct, mle_k,
+    DeferredKind, DeferredTerm, dot_col_f, dot_col_k, eq_table, eval_deferred_direct, mle_k_batch,
 };
 use crate::hash::{Digest, HashBackend, compute_params_hash, params_id_from_hash};
 use crate::merkle::{
@@ -13,7 +16,6 @@ use crate::merkle::{
 use crate::sift::params::Plan;
 use crate::sift::proof::{Commitment, PcsError, VerifyMetrics, check_plan_ext, hex_digest};
 use crate::transcript::{MsgTag, StepTag, Transcript};
-use crate::utils::join;
 use std::time::Instant;
 
 struct ByteReader<'a> {
@@ -54,16 +56,19 @@ impl<'a> ByteReader<'a> {
     }
 
     fn read_f(&mut self) -> Result<F, PcsError> {
-        let s = self.read_slice(F::BYTES)?;
-        Ok(F::from_le_slice(s)?)
+        let s = self.read_slice(BASE_BYTES)?;
+        Ok(f_from_le_slice(s)?)
     }
 
-    fn read_k<E: ExtField>(&mut self) -> Result<E, PcsError> {
-        let s = self.read_slice(E::BYTES)?;
-        Ok(E::from_le_slice(s)?)
+    fn read_k<E: ExtensionField<Goldilocks>>(&mut self) -> Result<E, PcsError> {
+        let s = self.read_slice(ext_bytes::<E>())?;
+        Ok(ext_from_le_slice::<E>(s)?)
     }
 
-    fn read_k_vec<E: ExtField>(&mut self, count: usize) -> Result<Vec<E>, PcsError> {
+    fn read_k_vec<E: ExtensionField<Goldilocks>>(
+        &mut self,
+        count: usize,
+    ) -> Result<Vec<E>, PcsError> {
         let mut v = Vec::with_capacity(count);
         for _ in 0..count {
             v.push(self.read_k::<E>()?);
@@ -76,7 +81,7 @@ impl<'a> ByteReader<'a> {
     }
 }
 
-struct RecordedFold<E: ExtField> {
+struct RecordedFold<E: ExtensionField<Goldilocks>> {
     h0: E,
     h2: E,
     slopes: Vec<E>,
@@ -86,7 +91,7 @@ struct RecordedFold<E: ExtField> {
     gamma_fresh: Option<E>,
 }
 
-struct RecordedBlock<E: ExtField> {
+struct RecordedBlock<E: ExtensionField<Goldilocks>> {
     root: Digest,
     init_points: Vec<Vec<E>>,
     init_evals: Vec<E>,
@@ -96,28 +101,27 @@ struct RecordedBlock<E: ExtField> {
     gamma_shift: Option<E>,
 }
 
-/// Verify serialized commitment and proof bytes over the default quadratic extension `K = K2`.
+/// Verify serialized commitment and proof bytes over the default quadratic extension `K = K2`
+/// (single-threaded SIMD verifier).
 pub fn verify_bytes<H: HashBackend>(
     plan: &Plan,
     cm_bytes: &[u8],
     z: &[K],
     y: K,
     proof_bytes: &[u8],
-    parallel: bool,
 ) -> Result<VerifyMetrics, PcsError> {
-    verify_bytes_ext::<H, K>(plan, cm_bytes, z, y, proof_bytes, parallel)
+    verify_bytes_ext::<H, K>(plan, cm_bytes, z, y, proof_bytes)
 }
 
 /// Verify serialized commitment and proof bytes over extension field `E` (`K2` or `K3`)
 /// with canonical proof parsing, predecessor-linked Fiat-Shamir replay, deduplicated Merkle
-/// verification, and direct terminal checking against explicit `g`.
-pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
+/// verification, and direct terminal checking against explicit `g` (single-threaded SIMD).
+pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     plan: &Plan,
     cm_bytes: &[u8],
     z: &[E],
     y: E,
     proof_bytes: &[u8],
-    parallel: bool,
 ) -> Result<VerifyMetrics, PcsError> {
     let t_total = Instant::now();
     verify_field_parameters()?;
@@ -130,8 +134,6 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
         });
     }
 
-    let use_parallel = parallel && cfg!(feature = "parallel");
-
     // Phase 1: Parse commitment + explicit transcript messages, replay FS predecessor chain,
     // and parse deferred Merkle multiproof sections with exact length check.
     let t_parse = Instant::now();
@@ -142,7 +144,6 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
 
     let step0 = &plan.steps[0];
     let mut transcript = Transcript::<H>::new(params_hash);
-    transcript.set_parallel(use_parallel);
     transcript.absorb_root(&cm.root);
     let init_points0: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,
@@ -278,7 +279,7 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
         }
     }
 
-    enum ParsedOpening<'a, E: ExtField> {
+    enum ParsedOpening<'a, E: ExtensionField<Goldilocks>> {
         Base {
             columns: Vec<F>,
             width: usize,
@@ -372,27 +373,40 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
             }
         })
         .collect();
-    let merkle_work = verify_multiproofs_batch::<H, E>(params_id, &merkle_blocks, use_parallel)
+    let merkle_work = verify_multiproofs_batch::<H, E>(params_id, &merkle_blocks)
         .map_err(|(block, reason)| PcsError::MerkleVerificationFailed { block, reason })?;
     let merkle_verify_ms = t_merkle.elapsed().as_secs_f64() * 1000.0;
 
-    // Phase 3: Domain operations — fold verified columns, replay w_run & pins,
-    // and directly verify all terminal MLE, Horner, and deferred equations against explicit g.
+    // Phase 3: Domain operations — fold verified columns, replay w_run & pins, and directly
+    // verify all terminal MLE, Horner, and deferred equations against explicit g.
     let t_dom = Instant::now();
+    let rs_weights_all: Vec<Vec<E>> = recorded_blocks
+        .iter()
+        .map(|rblk| {
+            let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
+            eq_table(&rs)
+        })
+        .collect();
+
+    let unique_folded_all: Vec<Vec<E>> = (0..num_blocks)
+        .map(|blk_idx| {
+            let weights = &rs_weights_all[blk_idx];
+            match &parsed_openings[blk_idx] {
+                ParsedOpening::Base { columns, width, .. } => columns
+                    .chunks_exact(*width)
+                    .map(|col| dot_col_f(col, weights))
+                    .collect(),
+                ParsedOpening::Ext { columns, width, .. } => columns
+                    .chunks_exact(*width)
+                    .map(|col| dot_col_k(col, weights))
+                    .collect(),
+            }
+        })
+        .collect();
+
     let mut block_folded_queries: Vec<Vec<E>> = Vec::with_capacity(num_blocks);
     for (blk_idx, rblk) in recorded_blocks.iter().enumerate() {
-        let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
-        let rs_weights = eq_table(&rs);
-        let unique_folded: Vec<E> = match &parsed_openings[blk_idx] {
-            ParsedOpening::Base { columns, width, .. } => columns
-                .chunks_exact(*width)
-                .map(|col| dot_col_f(col, &rs_weights))
-                .collect(),
-            ParsedOpening::Ext { columns, width, .. } => columns
-                .chunks_exact(*width)
-                .map(|col| dot_col_k(col, &rs_weights))
-                .collect(),
-        };
+        let unique_folded = &unique_folded_all[blk_idx];
         let vals: Vec<E> = rblk
             .query_indices
             .iter()
@@ -437,7 +451,7 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
                 let mut g_pow = gamma;
                 for m_idx in 0..step.c {
                     let (p0, p1) = rf.fresh_pairs[m_idx];
-                    let y_m = E::lerp(p0, p1, rf.beta);
+                    let y_m = lerp(p0, p1, rf.beta);
                     terms.push(DeferredTerm {
                         coeff: g_pow,
                         start_chal: chal_offset,
@@ -449,7 +463,7 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
             }
         }
 
-        let omega_n = F::two_adic_root_of_unity(step.log_n() as u32)?;
+        let omega_n = two_adic_root_of_unity(step.log_n() as u32)?;
 
         if blk_idx + 1 < num_blocks {
             let next_rblk = &recorded_blocks[blk_idx + 1];
@@ -466,7 +480,7 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
                 g_pow *= gamma;
             }
             for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
-                let x = omega_n.pow(idx as u64);
+                let x = omega_n.exp_u64(idx as u64);
                 let u_val = block_folded_queries[blk_idx][q_pos];
                 terms.push(DeferredTerm {
                     coeff: g_pow,
@@ -483,36 +497,35 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtField>(
                 .zip(next_rblk.init_evals.iter().copied())
                 .collect();
         } else {
-            let check_direct_equations = || -> Result<(), PcsError> {
-                let mut eq_idx = 0usize;
-                for (a, v) in &pins {
-                    if mle_k(&terminal_g, a) != *v {
+            let mut eq_idx = 0usize;
+            if !pins.is_empty() {
+                let pin_pts: Vec<&[E]> = pins.iter().map(|(a, _)| a.as_slice()).collect();
+                let mut pin_vals = vec![E::ZERO; pins.len()];
+                mle_k_batch(&terminal_g, &pin_pts, &mut pin_vals);
+                for (got, (_, expected)) in pin_vals.iter().zip(pins.iter()) {
+                    if *got != *expected {
                         return Err(PcsError::DirectEquationFailed { index: eq_idx });
                     }
                     eq_idx += 1;
                 }
-                for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
-                    let x = omega_n.pow(idx as u64);
-                    let u_val = block_folded_queries[blk_idx][q_pos];
-                    if horner_k_at_base(&terminal_g, x) != u_val {
+            }
+            if !rblk.query_indices.is_empty() {
+                let xs: Vec<Goldilocks> = rblk
+                    .query_indices
+                    .iter()
+                    .map(|&idx| omega_n.exp_u64(idx as u64))
+                    .collect();
+                let mut q_vals = vec![E::ZERO; xs.len()];
+                horner_k_at_base_batch(&terminal_g, &xs, &mut q_vals);
+                for (got, &u_val) in q_vals.iter().zip(block_folded_queries[blk_idx].iter()) {
+                    if *got != u_val {
                         return Err(PcsError::DirectEquationFailed { index: eq_idx });
                     }
                     eq_idx += 1;
                 }
-                Ok(())
-            };
+            }
 
-            let (direct_res, expected) = if use_parallel && terms.len() >= 32 {
-                join(check_direct_equations, || {
-                    eval_deferred_direct(&terms, &all_challenges, &terminal_g, true)
-                })
-            } else {
-                (
-                    check_direct_equations(),
-                    eval_deferred_direct(&terms, &all_challenges, &terminal_g, false),
-                )
-            };
-            direct_res?;
+            let expected = eval_deferred_direct(&terms, &all_challenges, &terminal_g);
             if expected != w_run {
                 return Err(PcsError::FinalCheckFailed(format!(
                     "direct deferred check failed ({expected:?} != {w_run:?})"

@@ -8,7 +8,10 @@ mod derive;
 mod request;
 pub mod security;
 
-use crate::algebra::field::{CUBIC_EXT_DEGREE, EXT_DEGREE, F, GOLDILOCKS_P, QUADRATIC_NON_RESIDUE};
+use crate::algebra::field::{
+    BASE_BYTES, CUBIC_EXT_DEGREE, CUBIC_TRINOMIAL_TAG, EXT_DEGREE, GOLDILOCKS_P,
+    QUADRATIC_NON_RESIDUE,
+};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -16,7 +19,7 @@ use std::fs;
 use std::path::Path;
 
 pub use certificates::{CERTIFICATES, Certificate, certificates_for, contains_certificate};
-pub use derive::derive_plan;
+pub use derive::{derive_plan, derive_plan_with_prover_weight};
 pub use request::{DecodingRegime, MEM_128G_BYTES, Params, RateSchedule};
 pub use security::{
     analytic_auth, balanced_group_sizes, exact_security_bits, fresh_groups_for_dim_ext,
@@ -105,11 +108,19 @@ impl PlanStep {
     /// Analytic raw table byte footprint `n * 2^b * elem_bytes` (`8 B` base `F`, `8 * ext B` ext).
     pub const fn analytic_table_bytes_for_ext(&self, is_first: bool, ext: usize) -> u64 {
         let elem_bytes = if is_first {
-            F::BYTES as u64
+            BASE_BYTES as u64
         } else {
-            (F::BYTES * ext) as u64
+            (BASE_BYTES * ext) as u64
         };
         (1u64 << (self.d + self.r)) * elem_bytes
+    }
+
+    /// Normalized prover work in GiB-equivalents (`table_GiB * max(d - b, 8) / 16`), capturing
+    /// both RS table size (NTT + Merkle volume) and NTT butterfly depth `log2(k) = d - b`.
+    pub fn prover_work_gib_for_ext(&self, is_first: bool, ext: usize) -> f64 {
+        let gib = self.analytic_table_bytes_for_ext(is_first, ext) as f64 / (1u64 << 30) as f64;
+        let log_k = (self.d - self.b).max(8) as f64;
+        gib * (log_k / 16.0)
     }
 
     /// Decoding radius percentage `100 * (n - A) / n`.
@@ -195,6 +206,58 @@ impl Plan {
         derive_plan(params, ext)
     }
 
+    /// Derive an optimal, verified Sift schedule minimizing
+    /// `bytes + weights[0] * nodes + weights[1] * mult + prover_weight * prover_work_gib`.
+    ///
+    /// Setting `prover_weight = 0.0` matches [`Plan::derive`] (pure minimum proof size); small
+    /// positive values (e.g., `16.0..=64.0` bytes per GiB-equivalent of prover work) trade a
+    /// modest proof-size margin to prevent pathological K2/K3 and multi-tree prover cliffs.
+    pub fn derive_with_prover_weight(
+        params: &Params,
+        ext: usize,
+        prover_weight: f64,
+    ) -> Result<Self, PlanError> {
+        derive_plan_with_prover_weight(params, ext, prover_weight)
+    }
+
+    /// Derive across both `K2` and `K3` and pick the extension minimizing the joint objective
+    /// `joint_score(prover_weight)`.
+    pub fn derive_auto(params: &Params, prover_weight: f64) -> Result<Self, PlanError> {
+        let p2 = Self::derive_with_prover_weight(params, EXT_DEGREE, prover_weight).ok();
+        let p3 = Self::derive_with_prover_weight(params, CUBIC_EXT_DEGREE, prover_weight).ok();
+        match (p2, p3) {
+            (Some(a), Some(b)) => {
+                if a.joint_score(prover_weight) <= b.joint_score(prover_weight) {
+                    Ok(a)
+                } else {
+                    Ok(b)
+                }
+            }
+            (Some(a), None) => Ok(a),
+            (None, Some(b)) => Ok(b),
+            (None, None) => Err(PlanError(format!(
+                "no feasible schedule found over K2 or K3 for {params:?}"
+            ))),
+        }
+    }
+
+    /// Total normalized prover work in GiB-equivalents across all folding blocks.
+    pub fn prover_work_gib(&self) -> f64 {
+        self.steps
+            .iter()
+            .enumerate()
+            .map(|(i, st)| st.prover_work_gib_for_ext(i == 0, self.ext))
+            .sum()
+    }
+
+    /// Joint optimization score in byte-equivalents used for comparing schedules and K2 vs K3.
+    pub fn joint_score(&self, prover_weight: f64) -> f64 {
+        self.cost[0]
+            + self.cost[1] * (self.weights[0] as f64)
+            + self.cost[2] * (self.weights[1] as f64)
+            + self.prover_work_gib() * prover_weight
+    }
+
     /// Parse and validate a single [`Plan`] from a JSON string.
     pub fn from_json(json: &str) -> Result<Self, PlanError> {
         let plan: Self = serde_json::from_str(json)
@@ -228,7 +291,7 @@ impl Plan {
 
     /// Extension element byte size (`16 B` for `ext = 2`, `24 B` for `ext = 3`).
     pub const fn ext_elem_bytes(&self) -> usize {
-        F::BYTES * self.ext
+        BASE_BYTES * self.ext
     }
 
     /// Exact `Q = p^ext` computed via `BigUint`.
@@ -425,7 +488,12 @@ impl Plan {
             out.extend_from_slice(b"SIFT_RS_PCS_PLAN_DIRECT_V3");
             out.extend_from_slice(&GOLDILOCKS_P.to_le_bytes());
             out.extend_from_slice(&(self.ext as u32).to_le_bytes());
-            out.extend_from_slice(&QUADRATIC_NON_RESIDUE.to_le_bytes());
+            if self.ext == CUBIC_EXT_DEGREE {
+                out.extend_from_slice(&(CUBIC_TRINOMIAL_TAG.len() as u32).to_le_bytes());
+                out.extend_from_slice(CUBIC_TRINOMIAL_TAG);
+            } else {
+                out.extend_from_slice(&QUADRATIC_NON_RESIDUE.to_le_bytes());
+            }
             out.extend_from_slice(&self.target.to_le_bytes());
             out.extend_from_slice(&self.g.to_le_bytes());
             match &self.policy {
@@ -482,7 +550,7 @@ impl Plan {
             let first = i == 0;
             let (size, nodes, mult) = security::step_local_cost(a, first, self.ext, self.z);
             let (v, _, _) = analytic_auth(a.log_n(), a.t);
-            let elem_bytes = if first { F::BYTES } else { ext_bytes };
+            let elem_bytes = if first { BASE_BYTES } else { ext_bytes };
             let extra_perms = (16 + elem_bytes * a.width()) / 136;
 
             total_bytes += size;

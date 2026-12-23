@@ -1,6 +1,6 @@
 //! Base-field Reed-Solomon commitment phase for Sift.
 
-use crate::algebra::field::{ExtField, F, K, verify_field_parameters};
+use crate::algebra::field::{ExtensionField, F, Goldilocks, K, verify_field_parameters};
 use crate::algebra::ntt::encode_table_f;
 use crate::algebra::poly::mle_multi_f;
 use crate::hash::{HashBackend, compute_params_hash, params_id_from_hash};
@@ -22,7 +22,7 @@ pub fn commit<H: HashBackend>(
 
 /// Commit to a base-field multilinear witness over extension field `E` (`K2` or `K3`):
 /// base-field RS encoding, Merkle root `R_0`, `CommitSeed` sampling, and initial `h_0` MLEs.
-pub fn commit_ext<H: HashBackend, E: ExtField>(
+pub fn commit_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     plan: &Plan,
     message: Vec<F>,
 ) -> Result<(Commitment<E>, ProverState<H, E>, CommitMetrics), PcsError> {
@@ -56,7 +56,6 @@ pub fn commit_ext<H: HashBackend, E: ExtField>(
     // 3. CommitSeed FS sampling + initial h_0 MLE evaluations.
     let t_eval = Instant::now();
     let mut transcript = Transcript::<H>::new(params_hash);
-    transcript.set_parallel(cfg!(feature = "parallel"));
     transcript.absorb_root(&root0);
     let init_points: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,

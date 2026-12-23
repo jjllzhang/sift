@@ -1,6 +1,6 @@
 //! Exact `BigUint` interactive RBRKS soundness analysis and analytic cost model.
 
-use crate::algebra::field::{CUBIC_EXT_DEGREE, EXT_DEGREE, F, GOLDILOCKS_P};
+use crate::algebra::field::{BASE_BYTES, CUBIC_EXT_DEGREE, EXT_DEGREE, GOLDILOCKS_P};
 use crate::sift::params::{BlockKind, Plan, PlanError, PlanStep};
 use num_bigint::BigUint;
 
@@ -356,11 +356,11 @@ pub(crate) fn step_local_cost(
     ext: usize,
     z: usize,
 ) -> (f64, f64, u64) {
-    let ext_bytes = F::BYTES * ext;
+    let ext_bytes = BASE_BYTES * ext;
     let big_b = 1usize << step.b;
     let (v, side, nodes) = analytic_auth(step.log_n(), step.t);
     let plain = step.h * (step.b + 1) + (2 + 2 * step.c) * step.b;
-    let elem_bytes = if is_first { F::BYTES } else { ext_bytes };
+    let elem_bytes = if is_first { BASE_BYTES } else { ext_bytes };
     let size = 32.0 * (1.0 + side) + (elem_bytes * big_b) as f64 * v + (ext_bytes * plain) as f64;
 
     let k_res = 1u64 << z;

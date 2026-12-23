@@ -6,7 +6,7 @@ pub mod proof;
 pub mod prover;
 pub mod verifier;
 
-use crate::algebra::field::{ExtField, F};
+use crate::algebra::field::{ExtensionField, F, Goldilocks};
 use crate::hash::HashBackend;
 use std::fmt;
 use std::marker::PhantomData;
@@ -29,15 +29,15 @@ pub use verifier::{verify_bytes, verify_bytes_ext};
 /// Construct via [`ProtocolConfig::derive`] from high-level [`Params`], or wrap an existing
 /// schedule with [`ProtocolConfig::from_plan`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProtocolConfig<H: HashBackend, E: ExtField> {
+pub struct ProtocolConfig<H: HashBackend, E: ExtensionField<Goldilocks>> {
     plan: Plan,
     _marker: PhantomData<(H, E)>,
 }
 
-impl<H: HashBackend, E: ExtField> ProtocolConfig<H, E> {
+impl<H: HashBackend, E: ExtensionField<Goldilocks>> ProtocolConfig<H, E> {
     /// Derive an optimal, verified folding schedule for `params` over extension field `E`.
     pub fn derive(params: Params) -> Result<Self, PlanError> {
-        let plan = Plan::derive(&params, E::DEGREE)?;
+        let plan = Plan::derive(&params, E::DIMENSION)?;
         Ok(Self {
             plan,
             _marker: PhantomData,
@@ -47,11 +47,11 @@ impl<H: HashBackend, E: ExtField> ProtocolConfig<H, E> {
     /// Wrap and validate an explicit [`Plan`].
     pub fn from_plan(plan: Plan) -> Result<Self, PlanError> {
         plan.validate()?;
-        if plan.ext != E::DEGREE {
+        if plan.ext != E::DIMENSION {
             return Err(PlanError(format!(
                 "plan extension degree {} does not match field degree {}",
                 plan.ext,
-                E::DEGREE
+                E::DIMENSION
             )));
         }
         Ok(Self {
@@ -107,7 +107,7 @@ impl<H: HashBackend, E: ExtField> ProtocolConfig<H, E> {
         open_ext::<H, E>(commitment, state, point, value)
     }
 
-    /// Verify serialized commitment and opening proof bytes (single-threaded verifier).
+    /// Verify serialized commitment and opening proof bytes (single-threaded SIMD verifier).
     pub fn verify(
         &self,
         commitment_bytes: &[u8],
@@ -115,37 +115,11 @@ impl<H: HashBackend, E: ExtField> ProtocolConfig<H, E> {
         value: E,
         proof_bytes: &[u8],
     ) -> Result<VerifyMetrics, PcsError> {
-        verify_bytes_ext::<H, E>(
-            &self.plan,
-            commitment_bytes,
-            point,
-            value,
-            proof_bytes,
-            false,
-        )
-    }
-
-    /// Verify serialized commitment and opening proof bytes with selectable verifier parallelism.
-    pub fn verify_with_parallel(
-        &self,
-        commitment_bytes: &[u8],
-        point: &[E],
-        value: E,
-        proof_bytes: &[u8],
-        parallel: bool,
-    ) -> Result<VerifyMetrics, PcsError> {
-        verify_bytes_ext::<H, E>(
-            &self.plan,
-            commitment_bytes,
-            point,
-            value,
-            proof_bytes,
-            parallel,
-        )
+        verify_bytes_ext::<H, E>(&self.plan, commitment_bytes, point, value, proof_bytes)
     }
 }
 
-impl<H: HashBackend, E: ExtField> fmt::Display for ProtocolConfig<H, E> {
+impl<H: HashBackend, E: ExtensionField<Goldilocks>> fmt::Display for ProtocolConfig<H, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Hash: {}", H::NAME)?;
         write!(f, "{}", self.plan)

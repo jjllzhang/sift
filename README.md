@@ -19,7 +19,7 @@ Sift is an interactive oracle reduction (IOR) for Reed–Solomon multilinear pol
 
 Key design points:
 
-- **Fields**: Goldilocks base field $\mathbb{F}_p$ ($p = 2^{64} - 2^{32} + 1$, 8 B canonical LE) with static-dispatch quadratic ($K_2 = \mathbb{F}_p[u]/(u^2 - 7)$, 16 B) and cubic ($K_3 = \mathbb{F}_p[u]/(u^3 - 7)$, 24 B) extensions. Non-canonical limbs $\ge p$ are rejected on parse.
+- **Fields**: Plonky3 Goldilocks base field $\mathbb{F}_p$ (`p3-goldilocks`, $p = 2^{64} - 2^{32} + 1$, 8 B canonical LE) with Plonky3 quadratic ($K_2 = \mathbb{F}_p[u]/(u^2 - 7)$, 16 B) and cubic trinomial ($K_3 = \mathbb{F}_p[u]/(u^3 - u - 1)$, 24 B) extensions and `PackedField` / `PackedFieldExtension` SIMD vectorization. Non-canonical limbs $\ge p$ are rejected on parse.
 - **Native schedule derivation**: `ProtocolConfig::derive` synthesizes optimal folding schedules directly in Rust via dynamic programming over 408 verified finite-length local-intersection certificates and closed-form Johnson bounds, proving exact interactive RBRKS soundness ($\sum \varepsilon_i \le 2^{-\lambda}$, PoW = 0) with `BigUint` arithmetic.
 - **Two rate schedules**:
   - `RateSchedule::Stepping`: bounded rate growth ($r < r' \le r + b - \text{min\_shrink}$), low memory footprint.
@@ -36,7 +36,7 @@ sift = { git = "https://github.com/jjllzhang/sift" }
 
 Cargo features:
 
-- `parallel` *(default)*: multithreaded prover, verifier, and parameter derivation via `rayon`. Build with `--no-default-features` for a pure single-threaded build without `rayon`.
+- `parallel` *(default)*: multithreaded prover and parameter derivation via `rayon` (the verifier is single-threaded with SIMD vectorization, matching WHIR). Build with `--no-default-features` for a pure single-threaded build without `rayon`.
 
 ## Usage
 
@@ -47,7 +47,7 @@ Derive a schedule, commit to a witness over Goldilocks $\mathbb{F}_p$, open a mu
 ```rust
 use sift::{
     DecodingRegime, Params, ProtocolConfig, RateSchedule,
-    algebra::{ExtField, F, K2, mle_f},
+    algebra::{Goldilocks, K2, mle_f},
     hash::Blake3Backend,
 };
 
@@ -61,8 +61,8 @@ let config = ProtocolConfig::<Blake3Backend, K2>::derive(Params {
 })
 .expect("valid parameters");
 
-let witness: Vec<F> = (0..1u64 << 16).map(F::from_u64).collect();
-let point = vec![K2::from_base(F::from_u64(7)); 16];
+let witness: Vec<Goldilocks> = (0..1u64 << 16).map(Goldilocks::new).collect();
+let point = vec![K2::from(Goldilocks::new(7)); 16];
 let value = mle_f(&witness, &point);
 
 // Commit & Open
@@ -106,12 +106,12 @@ Options:
           Merkle tree and Fiat-Shamir hash backend: `Blake3` or `Sha3` [default: Blake3]
       --schedule <SCHEDULE>
           Rate schedule: `stepping`, `stepping:<min_shrink>`, `mem:<GiB>g`, or `mem:<MiB>m` [default: stepping]
+      --prover-weight <PROVER_WEIGHT>
+          Optional prover-work weight in bytes per GiB-equivalent of prover RS table work (0.0 = pure minimum proof size; e.g., 10.0-16.0 eliminates K2/K3 prover cliffs with <=1.7 KiB delta) [default: 0]
       --plan <PLAN_FILE>
           Optional path to an explicit JSON schedule file (overrides schedule derivation)
       --threads <THREADS>
           Optional Rayon worker thread count (effective when built with the `parallel` feature)
-      --parallel-verify
-          Run verifier in parallel mode (effective when built with the `parallel` feature)
       --seed <SEED>
           Deterministic seed (decimal or 0x hex) used to generate the witness and evaluation point [default: 0x51f7]
       --out-json <OUT_JSON>
@@ -146,10 +146,10 @@ The crate documentation (`cargo doc --open`) contains full API docs. In short:
 | --- | --- |
 | `src/sift/params/` | `Params` → `Plan`: 408 certificates, exact `BigUint` RBRKS soundness, DP schedule derivation |
 | `src/sift/` | `ProtocolConfig`, commit, prover (folding & streaming rate-switching), verifier, proof serialization |
-| `src/algebra/` | Goldilocks fields (`F`, `K2`, `K3`), radix-2/4 DIF NTT encoders, multilinear & sumcheck kernels |
-| `src/merkle.rs` | Deduplicated binary Merkle trees and single-barrier subtree-parallel batch multiproofs |
-| `src/hash.rs` | Domain-separated BLAKE3 and SHA3-256 backends |
-| `src/transcript.rs` | Predecessor-linked Fiat–Shamir transcript and power-group sampling |
+| `src/algebra/` | Plonky3 Goldilocks fields (`Goldilocks`, `K2`, `K3`), SIMD radix-2/4 NTT encoders, multilinear & sumcheck kernels |
+| `src/merkle.rs` | Deduplicated binary Merkle trees and 16-way SIMD batched multiproof verification |
+| `src/hash.rs` | Domain-separated BLAKE3 (with 16-way AVX-512 multi-buffer hashing) and SHA3-256 backends |
+| `src/transcript.rs` | Predecessor-linked Fiat–Shamir transcript with unbiased per-limb rejection sampling |
 | `src/bin/main.rs` | Command-line demo |
 
 ## Benchmarks
@@ -162,7 +162,7 @@ The crate documentation (`cargo doc --open`) contains full API docs. In short:
   ```sh
   cargo run --release -- -d 20 -r 1 --reps 100 --out-json target/bench.json
   ```
-- Committed 20-point `cap128` BLAKE3 benchmark tables, CSV, and full per-repetition summary JSON are archived in [`results/cap128/`](results/cap128/) (see [`results/cap128/report.md`](results/cap128/report.md)).
+- Committed 22-point `cap128` (`mem:128g`) BLAKE3 benchmark tables, CSV, and full per-repetition summary JSON are archived in [`results/cap128/`](results/cap128/) (see [`results/cap128/report.md`](results/cap128/report.md)).
 
 ## Contributing
 

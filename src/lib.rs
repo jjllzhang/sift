@@ -9,7 +9,7 @@
 //! ```
 //! use sift::{
 //!     DecodingRegime, Params, ProtocolConfig, RateSchedule,
-//!     algebra::{ExtField, F, K2, mle_f},
+//!     algebra::{Goldilocks, K2, mle_f},
 //!     hash::Blake3Backend,
 //! };
 //!
@@ -23,8 +23,8 @@
 //! })
 //! .expect("valid parameters");
 //!
-//! let witness: Vec<F> = (0..1u64 << 14).map(F::from_u64).collect();
-//! let point = vec![K2::from_base(F::from_u64(7)); 14];
+//! let witness: Vec<Goldilocks> = (0..1u64 << 14).map(Goldilocks::new).collect();
+//! let point = vec![K2::from(Goldilocks::new(7)); 14];
 //! let value = mle_f(&witness, &point);
 //!
 //! let (commitment, state) = config.commit(witness).expect("commit");

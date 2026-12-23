@@ -4,7 +4,7 @@
 //! For end-to-end PCS timings, use the CLI binary: `cargo run --release -- -d 20 -r 1`.
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use sift::algebra::field::{ExtField, F, K2, K3};
+use sift::algebra::field::{F, K2, K3, dot_ext_base, dot_ext_ext};
 use sift::algebra::ntt::{
     encode_and_build_merkle_k, encode_table_f, encode_table_k, eval_columns_k,
 };
@@ -15,17 +15,17 @@ use std::time::Duration;
 
 #[inline]
 fn det_f(i: u64, salt: u64) -> F {
-    F::from_u64(i.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(salt))
+    F::new(i.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(salt))
 }
 
 #[inline]
 fn det_k2(i: u64) -> K2 {
-    K2::new(det_f(i, 1), det_f(i, 2))
+    K2::new([det_f(i, 1), det_f(i, 2)])
 }
 
 #[inline]
 fn det_k3(i: u64) -> K3 {
-    K3::new(det_f(i, 1), det_f(i, 2), det_f(i, 3))
+    K3::new([det_f(i, 1), det_f(i, 2), det_f(i, 3)])
 }
 
 fn bench_field(c: &mut Criterion) {
@@ -50,10 +50,10 @@ fn bench_field(c: &mut Criterion) {
         bencher.iter(|| black_box(k3a) * black_box(k3b));
     });
     group.bench_function("k3_dot_base_256", |bencher| {
-        bencher.iter(|| K3::dot_ext_base(black_box(&k3_vec_a), black_box(&base_vec)));
+        bencher.iter(|| dot_ext_base(black_box(&k3_vec_a), black_box(&base_vec)));
     });
     group.bench_function("k3_dot_ext_256", |bencher| {
-        bencher.iter(|| K3::dot_ext_ext(black_box(&k3_vec_a), black_box(&k3_vec_b)));
+        bencher.iter(|| dot_ext_ext(black_box(&k3_vec_a), black_box(&k3_vec_b)));
     });
     group.finish();
 }

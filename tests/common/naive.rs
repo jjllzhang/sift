@@ -1,16 +1,19 @@
 //! Independent naive O(N^2) reference implementation over Goldilocks extension fields
-//! (K2 = F_p[u]/(u^2 - 7) and K3 = F_p[u]/(u^3 - 7)) (Horner encoding, dense eq, dense
+//! (K2 = F_p[u]/(u^2 - 7) and K3 = F_p[u]/(u^3 - u - 1)) (Horner encoding, dense eq, dense
 //! inner products at every round, direct terminal MLE/Horner/deferred verification, and
 //! Lagrange column recovery) used for `matches_naive` correctness tests.
 
-use sift::algebra::field::{ExtField, F};
+use sift::algebra::field::{
+    ExtensionField, F, Field, Goldilocks, PrimeCharacteristicRing, lerp, lerp_base,
+    two_adic_root_of_unity,
+};
 use sift::algebra::ntt::{encode_table_f_naive, encode_table_k_naive, horner_k_at_base};
 use sift::algebra::poly::{DeferredKind, DeferredTerm};
 use sift::hash::{HashBackend, compute_params_hash};
 use sift::transcript::{MsgTag, StepTag, Transcript};
 use sift::{Commitment, Plan, Proof};
 
-pub fn dot_k<E: ExtField>(a: &[E], b: &[E]) -> E {
+pub fn dot_k<E: ExtensionField<Goldilocks>>(a: &[E], b: &[E]) -> E {
     assert_eq!(a.len(), b.len());
     let mut acc = E::ZERO;
     for (&x, &y) in a.iter().zip(b.iter()) {
@@ -19,14 +22,14 @@ pub fn dot_k<E: ExtField>(a: &[E], b: &[E]) -> E {
     acc
 }
 
-pub fn fold_naive<E: ExtField>(a: &[E], t: E) -> Vec<E> {
+pub fn fold_naive<E: ExtensionField<Goldilocks>>(a: &[E], t: E) -> Vec<E> {
     assert!(a.len() >= 2 && a.len().is_multiple_of(2));
     a.chunks_exact(2)
-        .map(|pair| E::lerp(pair[0], pair[1], t))
+        .map(|pair| lerp(pair[0], pair[1], t))
         .collect()
 }
 
-pub fn mle_naive<E: ExtField>(a: &[E], z: &[E]) -> E {
+pub fn mle_naive<E: ExtensionField<Goldilocks>>(a: &[E], z: &[E]) -> E {
     assert_eq!(a.len(), 1usize << z.len());
     let mut cur = a.to_vec();
     for &t in z {
@@ -35,7 +38,7 @@ pub fn mle_naive<E: ExtField>(a: &[E], z: &[E]) -> E {
     cur[0]
 }
 
-pub fn eq_naive<E: ExtField>(z: &[E]) -> Vec<E> {
+pub fn eq_naive<E: ExtensionField<Goldilocks>>(z: &[E]) -> Vec<E> {
     let n = 1usize << z.len();
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -52,7 +55,7 @@ pub fn eq_naive<E: ExtField>(z: &[E]) -> Vec<E> {
     out
 }
 
-pub fn deferred_naive<E: ExtField>(
+pub fn deferred_naive<E: ExtensionField<Goldilocks>>(
     terms: &[DeferredTerm<E>],
     challenges: &[E],
     terminal_g: &[E],
@@ -64,7 +67,7 @@ pub fn deferred_naive<E: ExtField>(
             DeferredKind::Eq(a) => {
                 let mut w = E::ONE;
                 for (&ai, &ri) in a[..prefix.len()].iter().zip(prefix.iter()) {
-                    w *= E::lerp(E::ONE - ai, ai, ri);
+                    w *= lerp(E::ONE - ai, ai, ri);
                 }
                 let v = mle_naive(terminal_g, &a[prefix.len()..]);
                 (w, v)
@@ -73,7 +76,7 @@ pub fn deferred_naive<E: ExtField>(
                 let mut w = E::ONE;
                 let mut cur_x = *x;
                 for &ri in prefix {
-                    w *= E::lerp_base(F::ONE, cur_x, ri);
+                    w *= lerp_base(F::ONE, cur_x, ri);
                     cur_x = cur_x.square();
                 }
                 let v = horner_k_at_base(terminal_g, cur_x);
@@ -88,7 +91,10 @@ pub fn deferred_naive<E: ExtField>(
 /// Lagrange column recovery.
 /// Given `k` pairs `(x_j, col_j)` where each `col_j` has length `width`, recovers the
 /// interleaved message of length `width * k`.
-pub fn recover_columns_naive<E: ExtField>(columns: &[(F, Vec<E>)], k: usize) -> Vec<E> {
+pub fn recover_columns_naive<E: ExtensionField<Goldilocks>>(
+    columns: &[(F, Vec<E>)],
+    k: usize,
+) -> Vec<E> {
     assert!(columns.len() >= k && k >= 1);
     let width = columns[0].1.len();
     let mut rows = vec![vec![E::ZERO; k]; width];
@@ -111,11 +117,11 @@ pub fn recover_columns_naive<E: ExtField>(columns: &[(F, Vec<E>)], k: usize) -> 
         for &c in basis.iter().rev() {
             denom = denom * *xj + c;
         }
-        let inv = denom.inv().expect("distinct domain points");
+        let inv = denom.try_inverse().expect("distinct domain points");
         for (row, &y) in rows.iter_mut().zip(col_j.iter()) {
-            let scaled = y.mul_base(inv);
+            let scaled = y * inv;
             for (deg, &b_coeff) in basis.iter().enumerate() {
-                row[deg] += scaled.mul_base(b_coeff);
+                row[deg] += scaled * b_coeff;
             }
         }
     }
@@ -137,7 +143,7 @@ pub fn recover_columns_naive<E: ExtField>(columns: &[(F, Vec<E>)], k: usize) -> 
 /// 4. Lagrange interpolation on k columns recovers both the folded row and parent table rows;
 /// 5. Explicit terminal vector g equals the naive folded original message and directly satisfies
 ///    all retained OOD MLEs, all final shift Horner equations, and the deferred constraint <g, W> == claim.
-pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
+pub fn check_matches_naive_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     plan: &Plan,
     message: &[F],
     z: &[E],
@@ -145,10 +151,10 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
     cm: &Commitment<E>,
     proof: &Proof<E>,
 ) {
-    assert_eq!(plan.ext, E::DEGREE, "plan.ext mismatch with field E");
+    assert_eq!(plan.ext, E::DIMENSION, "plan.ext mismatch with field E");
     let params_hash = compute_params_hash::<H>(plan);
     let mut transcript = Transcript::<H>::new(params_hash);
-    let mut a: Vec<E> = message.iter().copied().map(E::from_base).collect();
+    let mut a: Vec<E> = message.iter().copied().map(E::from).collect();
     let original = a.clone();
 
     assert_eq!(mle_naive(&a, z), y, "initial MLE claim mismatch");
@@ -187,7 +193,7 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
         .map(|(i, pt)| (pt, cm.evals[i]))
         .collect();
 
-    let mut cur_table_k: Vec<E> = naive_table0_f.into_iter().map(E::from_base).collect();
+    let mut cur_table_k: Vec<E> = naive_table0_f.into_iter().map(E::from).collect();
     let mut all_challenges = Vec::new();
     let num_blocks = plan.steps.len();
 
@@ -273,7 +279,7 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
                 let gamma: E = transcript.sample_k(StepTag::FoldFreshBatch);
                 let mut gp = gamma;
                 for (m_idx, q) in fresh_pts.iter().enumerate() {
-                    let y_m = E::lerp(fmsg.fresh_pairs[m_idx].0, fmsg.fresh_pairs[m_idx].1, beta);
+                    let y_m = lerp(fmsg.fresh_pairs[m_idx].0, fmsg.fresh_pairs[m_idx].1, beta);
                     assert_eq!(mle_naive(&a, q), y_m);
                     let ev = eq_naive(q);
                     for (wv, evv) in w.iter_mut().zip(ev.iter()) {
@@ -300,13 +306,13 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
         let width = step.width();
         let k = a.len();
         let n = step.domain_size();
-        let omega_n = F::two_adic_root_of_unity(step.log_n() as u32).unwrap();
+        let omega_n = two_adic_root_of_unity(step.log_n() as u32).unwrap();
         let eq_rs = eq_naive(&rs);
 
         let mut col_pairs = Vec::with_capacity(k);
         let mut scalar_pairs = Vec::with_capacity(k);
         for c_idx in 0..n {
-            let x = omega_n.pow(c_idx as u64);
+            let x = omega_n.exp_u64(c_idx as u64);
             let col = &cur_table_k[c_idx * width..(c_idx + 1) * width];
             let folded_y = dot_k(&eq_rs, col);
             assert_eq!(
@@ -368,11 +374,11 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
                 gp *= gamma;
             }
             for &idx in &query_indices {
-                let x = omega_n.pow(idx as u64);
+                let x = omega_n.exp_u64(idx as u64);
                 let u_val = horner_k_at_base(&a, x);
                 let mut cur_x = F::ONE;
                 for wv in &mut w {
-                    *wv += gp.mul_base(cur_x);
+                    *wv += gp * cur_x;
                     cur_x *= x;
                 }
                 claim += gp * u_val;
@@ -417,7 +423,7 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtField>(
                 );
             }
             for &idx in &query_indices {
-                let x = omega_n.pow(idx as u64);
+                let x = omega_n.exp_u64(idx as u64);
                 let col = &cur_table_k[idx * width..(idx + 1) * width];
                 let folded_y = dot_k(&eq_rs, col);
                 assert_eq!(
