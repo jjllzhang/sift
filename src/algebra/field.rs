@@ -230,8 +230,13 @@ pub(crate) fn write_base_slice_le(dst: &mut [u8], elems: &[Goldilocks]) {
             return;
         }
     }
-    for (chunk, &elem) in dst.chunks_exact_mut(BASE_BYTES).zip(elems.iter()) {
-        chunk.copy_from_slice(&elem.as_canonical_u64().to_le_bytes());
+    for (chunk, &elem) in dst
+        .as_chunks_mut::<BASE_BYTES>()
+        .0
+        .iter_mut()
+        .zip(elems.iter())
+    {
+        *chunk = elem.as_canonical_u64().to_le_bytes();
     }
 }
 

@@ -761,7 +761,7 @@ pub fn compute_sibling_positions(
     log_n: usize,
     sorted_unique_leaves: &[usize],
 ) -> Vec<(usize, usize)> {
-    debug_assert!(!sorted_unique_leaves.is_empty());
+    debug_assert_ne!(sorted_unique_leaves, [] as [usize; 0]);
     debug_assert!(sorted_unique_leaves.windows(2).all(|w| w[0] < w[1]));
 
     let mut positions = Vec::new();
@@ -789,7 +789,7 @@ pub fn compute_sibling_positions(
 
 /// Count the exact minimal number of needed sibling digests without allocating the position list.
 pub fn count_sibling_positions(log_n: usize, sorted_unique_leaves: &[usize]) -> usize {
-    debug_assert!(!sorted_unique_leaves.is_empty());
+    debug_assert_ne!(sorted_unique_leaves, [] as [usize; 0]);
     debug_assert!(sorted_unique_leaves.windows(2).all(|w| w[0] < w[1]));
 
     let mut count = 0usize;

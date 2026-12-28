@@ -278,8 +278,8 @@ impl<H: HashBackend> Transcript<H> {
                 .expect("FS counter overflow");
 
             'blocks: for block in blocks.iter().take(need_blocks) {
-                for word_bytes in block.chunks_exact(8) {
-                    let v = u64::from_le_bytes(word_bytes.try_into().unwrap());
+                for &word_bytes in block.as_chunks::<8>().0 {
+                    let v = u64::from_le_bytes(word_bytes);
                     if v < GOLDILOCKS_P {
                         base_digits.push(F::new(v));
                         if base_digits.len() == base_count {
@@ -383,8 +383,8 @@ mod tests {
         let base_count = E::DIMENSION * count;
         let raw = t2.squeeze_request(StepTag::CommitSeed, (base_count + 4) * 8);
         let mut expected_limbs = Vec::with_capacity(base_count);
-        for chunk in raw.chunks_exact(8) {
-            let v = u64::from_le_bytes(chunk.try_into().unwrap());
+        for &chunk in raw.as_chunks::<8>().0 {
+            let v = u64::from_le_bytes(chunk);
             if v < GOLDILOCKS_P {
                 expected_limbs.push(v);
                 if expected_limbs.len() == base_count {

@@ -24,8 +24,10 @@ pub fn dot_k<E: ExtensionField<Goldilocks>>(a: &[E], b: &[E]) -> E {
 
 pub fn fold_naive<E: ExtensionField<Goldilocks>>(a: &[E], t: E) -> Vec<E> {
     assert!(a.len() >= 2 && a.len().is_multiple_of(2));
-    a.chunks_exact(2)
-        .map(|pair| lerp(pair[0], pair[1], t))
+    a.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[lo, hi]| lerp(lo, hi, t))
         .collect()
 }
 
@@ -246,7 +248,7 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
                 transcript.absorb_fresh_pairs(&fmsg.fresh_pairs);
                 q_pts
             } else {
-                assert!(fmsg.fresh_pairs.is_empty());
+                assert_eq!(fmsg.fresh_pairs, [] as [(E, E); 0]);
                 Vec::new()
             };
 
