@@ -204,9 +204,9 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
         let before = a.clone();
         let mut rs = Vec::with_capacity(step.b);
 
-        for fold_idx in 0..step.b {
+        assert_eq!(blk_msg.folds.len(), step.b);
+        for (fold_idx, fmsg) in blk_msg.folds.iter().enumerate() {
             let cur_d = step.d - fold_idx;
-            let fmsg = &blk_msg.folds[fold_idx];
 
             // Naive H_0 and H_2.
             let a0: Vec<E> = a.iter().step_by(2).copied().collect();
