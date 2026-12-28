@@ -51,7 +51,7 @@ impl<'a> ByteReader<'a> {
     fn read_digest_slice(&mut self, count: usize) -> Result<&'a [Digest], PcsError> {
         let raw = self.read_slice(count * 32)?;
         let (chunks, rem) = raw.as_chunks::<32>();
-        debug_assert!(rem.is_empty());
+        debug_assert_eq!(rem, [] as [u8; 0]);
         Ok(chunks)
     }
 

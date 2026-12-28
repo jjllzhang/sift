@@ -32,7 +32,7 @@ fn isqrt_u128(x: u128) -> u128 {
         r = 1;
     }
     loop {
-        let next = (r + x / r) >> 1;
+        let next = u128::midpoint(r, x / r);
         if next >= r {
             break;
         }
