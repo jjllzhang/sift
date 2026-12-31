@@ -9,6 +9,6 @@ pub use field::{
     Algebra, BASE_BYTES, BasedVectorSpace, BinomialExtensionField, CubicTrinomialExtensionField,
     ExtensionField, F, Field, FieldError, GOLDILOCKS_P, Goldilocks, K, K2, K3, PackedField,
     PackedFieldExtension, PackedValue, PrimeCharacteristicRing, PrimeField64, TwoAdicField,
-    verify_field_parameters,
+    digest_to_ext_limbs, digest_to_k2_limbs, verify_field_parameters,
 };
 pub use poly::mle_f;

@@ -22,6 +22,10 @@ pub const MERKLE_KIND_LEAF_F: u8 = 0x00;
 pub const MERKLE_KIND_LEAF_K: u8 = 0x01;
 pub const MERKLE_KIND_INTERNAL: u8 = 0x02;
 
+/// Dedicated `tree_index` for the Canopy auxiliary `Y = Enc_1(Z)` Merkle tree in block 1,
+/// strictly disjoint from standard block indices `0..16`.
+pub const TREE_IDX_CANOPY_Y: u8 = 0x80;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HashKind {
     Sha3_256,
