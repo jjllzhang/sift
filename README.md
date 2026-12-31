@@ -148,6 +148,8 @@ cargo run --release -- --profiles data/parameters.json --variant sift-star -d 20
 cargo run --release -- --profiles data/parameters.json --variant canopy -d 20 -r 1 -f Goldilocks2 --hash Blake3 --reps 100 --out-json target/canopy_m20_r1.json
 ```
 
+When `--out-json` is passed, the CLI records per-block `unique_leaves_per_block` and `siblings_per_block` alongside Linux `/proc/self/status` `VmHWM` checkpoints (`peak_rss_after_commit_mib`, `peak_rss_after_open_mib` before dropping prover state, and `peak_rss_after_verify_mib`). `peak_rss_total_mib` reports the maximum of those three `VmHWM` readings rather than an exact instantaneous RSS measurement.
+
 ## Crate layout
 
 The crate documentation (`cargo doc --open`) contains full API docs. In short:

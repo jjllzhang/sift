@@ -185,6 +185,8 @@ struct RunSummary {
     total_bytes: usize,
     total_kib: f64,
     peak_rss_after_commit_mib: f64,
+    peak_rss_after_open_mib: f64,
+    peak_rss_after_verify_mib: f64,
     peak_rss_total_mib: f64,
     derive_ms: f64,
     commit_total_ms: f64,
@@ -212,6 +214,8 @@ struct RunSummary {
     verify_fs_perms: u64,
     verify_total_hashes: u64,
     verify_total_perms: u64,
+    unique_leaves_per_block: Vec<usize>,
+    siblings_per_block: Vec<usize>,
     prover_fs_requests: u64,
     prover_compressed_draws: u64,
     prover_shift_bits: u64,
@@ -391,6 +395,7 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
     let (_proof, proof_bytes, open_m) = config
         .open_with_metrics(&commitment, &state, &point, value)
         .expect("open failed");
+    let peak_rss_after_open_mib = read_vm_hwm_mib();
     drop(state);
 
     let total_bytes = commitment_bytes.len() + proof_bytes.len();
@@ -423,7 +428,10 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
         last_verify = Some(vm);
     }
     let verify_elapsed = t_verify.elapsed();
-    let peak_rss_total_mib = read_vm_hwm_mib();
+    let peak_rss_after_verify_mib = read_vm_hwm_mib();
+    let peak_rss_total_mib = peak_rss_after_commit_mib
+        .max(peak_rss_after_open_mib)
+        .max(peak_rss_after_verify_mib);
     let vm = last_verify.expect("reps >= 1");
     let avg_verify_ms = (verify_elapsed.as_secs_f64() * 1000.0) / reps as f64;
 
@@ -459,7 +467,7 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
         vm.fs_hash_calls,
     );
     println!(
-        "Peak VmHWM:    {peak_rss_after_commit_mib:.2} MiB after commit, {peak_rss_total_mib:.2} MiB total",
+        "Peak VmHWM:    commit={peak_rss_after_commit_mib:.2} MiB, open={peak_rss_after_open_mib:.2} MiB, verify={peak_rss_after_verify_mib:.2} MiB, max={peak_rss_total_mib:.2} MiB (max of 3 VmHWM readings, not exact instantaneous RSS)",
     );
     println!(
         "Transcript:    sync={transcript_sync_ok} (round={}, link={}..)",
@@ -500,6 +508,8 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
             total_bytes,
             total_kib: total_bytes as f64 / 1024.0,
             peak_rss_after_commit_mib,
+            peak_rss_after_open_mib,
+            peak_rss_after_verify_mib,
             peak_rss_total_mib,
             derive_ms: derive_time.as_secs_f64() * 1000.0,
             commit_total_ms: cm_m.total_ms,
@@ -527,6 +537,8 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
             verify_fs_perms: vm.fs_perms,
             verify_total_hashes: vm.total_verifier_hashes,
             verify_total_perms: vm.total_verifier_perms,
+            unique_leaves_per_block: vm.unique_leaves_per_block,
+            siblings_per_block: vm.siblings_per_block,
             prover_fs_requests: cm_m.commit_fs_requests + open_m.open_fs_requests,
             prover_compressed_draws: open_m.total_compressed_draws,
             prover_shift_bits: open_m.total_shift_bits,
