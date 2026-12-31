@@ -25,6 +25,7 @@ Key design points:
   - `RateSchedule::Stepping`: bounded rate growth ($r < r' \le r + b - \text{min\_shrink}$), low memory footprint.
   - `RateSchedule::Mem`: free rate jumps subject to a per-table raw memory budget (e.g., `RateSchedule::MEM_128G` / `mem:128g` for a 128 GiB single-table budget), minimizing proof size.
 - **Direct terminal verification**: verifies retained OOD MLEs, final shift Horner equations, and deferred running constraints directly against an explicit terminal vector $g \in E^{2^z}$ (no terminal sumcheck, no MCA tail).
+- **Three-profile authenticated-shift support**: supports frozen schedules from [`data/parameters.json`](data/parameters.json) for `Sift`, `Sift*`, and `Sift* with Canopy` (truncated subtree-root forest commitment, early $Z$ OOD evaluations, dual-tree block-1 openings, and authenticated shift openings absorbed into Fiat–Shamir before batching).
 - **Streaming rate-switching**: fuses extension-field coset-NTT and Merkle tree construction (`encode_and_build_merkle_k`) with on-demand column openings (`eval_columns_k`) to avoid materializing large intermediate extension tables.
 
 ## Install
@@ -110,12 +111,16 @@ Options:
           Optional prover-work weight in bytes per GiB-equivalent of prover RS table work (0.0 = pure minimum proof size; e.g., 10.0-16.0 eliminates K2/K3 prover cliffs with <=1.7 KiB delta) [default: 0]
       --plan <PLAN_FILE>
           Optional path to an explicit JSON schedule file (overrides schedule derivation)
+      --profiles <PROFILES_FILE>
+          Optional path to a three-profile JSON parameter table (e.g., `data/parameters.json`)
+      --variant <VARIANT>
+          Profile variant to select from `--profiles`: `sift`, `sift-star`, or `canopy`
       --threads <THREADS>
           Optional Rayon worker thread count (effective when built with the `parallel` feature)
       --seed <SEED>
           Deterministic seed (decimal or 0x hex) used to generate the witness and evaluation point [default: 0x51f7]
       --out-json <OUT_JSON>
-          Optional path to write structured JSON metrics (timings, proof sizes, and verifier hashes)
+          Optional path to write structured JSON metrics (timings, proof sizes, RSS, and verifier hashes)
   -h, --help
           Print help
   -V, --version
@@ -136,7 +141,14 @@ cargo run --release -- -d 20 -r 2 --decoding-regime Johnson --hash Sha3
 
 # Export structured JSON metrics (can be looped from shell for batch sweeps)
 cargo run --release -- -d 20 -r 1 --schedule mem:128g --threads 32 --out-json target/m20_r2.json
+
+# Run frozen three-profile schedules (Sift, Sift*, Sift* with Canopy) over Goldilocks2 + BLAKE3
+cargo run --release -- --profiles data/parameters.json --variant sift -d 20 -r 1 -f Goldilocks2 --hash Blake3 --reps 100 --out-json target/sift_m20_r1.json
+cargo run --release -- --profiles data/parameters.json --variant sift-star -d 20 -r 1 -f Goldilocks2 --hash Blake3 --reps 100 --out-json target/sift_star_m20_r1.json
+cargo run --release -- --profiles data/parameters.json --variant canopy -d 20 -r 1 -f Goldilocks2 --hash Blake3 --reps 100 --out-json target/canopy_m20_r1.json
 ```
+
+When `--out-json` is passed, the CLI records per-block `unique_leaves_per_block` and `siblings_per_block` alongside Linux `/proc/self/status` `VmHWM` checkpoints (`peak_rss_after_commit_mib`, `peak_rss_after_open_mib` before dropping prover state, and `peak_rss_after_verify_mib`). `peak_rss_total_mib` reports the maximum of those three `VmHWM` readings rather than an exact instantaneous RSS measurement.
 
 ## Crate layout
 
@@ -144,7 +156,8 @@ The crate documentation (`cargo doc --open`) contains full API docs. In short:
 
 | Path | Contents |
 | --- | --- |
-| `src/sift/params/` | `Params` → `Plan`: 408 certificates, exact `BigUint` RBRKS soundness, DP schedule derivation |
+| `src/sift/params/` | `Params` → `Plan`: 408 certificates, exact `BigUint` RBRKS soundness, DP schedule derivation, and frozen three-profile loader |
+| `data/parameters.json` | Frozen 66-entry three-profile parameter table (`Sift`, `Sift*`, `Sift* with Canopy`) |
 | `src/sift/` | `ProtocolConfig`, commit, prover (folding & streaming rate-switching), verifier, proof serialization |
 | `src/algebra/` | Plonky3 Goldilocks fields (`Goldilocks`, `K2`, `K3`), SIMD radix-2/4 NTT encoders, multilinear & sumcheck kernels |
 | `src/merkle.rs` | Deduplicated binary Merkle trees and 16-way SIMD batched multiproof verification |

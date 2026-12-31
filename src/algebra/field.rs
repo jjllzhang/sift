@@ -326,6 +326,39 @@ pub fn ext_from_le_slice<E: ExtensionField<Goldilocks>>(slice: &[u8]) -> Result<
     }
 }
 
+/// Injectively unpack a 256-bit digest into four canonical `K2` elements (little-endian).
+///
+/// Since `p = 2^64 - 2^32 + 1 > 2^63`, every 64-bit little-endian word `x` decomposes uniquely
+/// as `x = lo + hi * p` with `lo in [0, p)` and `hi in {0, 1}`.
+#[inline]
+pub fn digest_to_k2_limbs(d: &[u8; 32]) -> [K2; 4] {
+    std::array::from_fn(|j| {
+        let x = u64::from_le_bytes(d[8 * j..8 * (j + 1)].try_into().expect("8-byte limb"));
+        let (lo, hi) = if x >= GOLDILOCKS_P {
+            (x - GOLDILOCKS_P, 1u64)
+        } else {
+            (x, 0u64)
+        };
+        K2::new([Goldilocks::new(lo), Goldilocks::new(hi)])
+    })
+}
+
+/// Injectively unpack a 256-bit digest into four canonical elements of degree-2 extension `E`.
+#[inline]
+pub fn digest_to_ext_limbs<E: ExtensionField<Goldilocks>>(d: &[u8; 32]) -> [E; 4] {
+    assert_eq!(E::DIMENSION, EXT_DEGREE, "Canopy digest limbs require K2");
+    std::array::from_fn(|j| {
+        let x = u64::from_le_bytes(d[8 * j..8 * (j + 1)].try_into().expect("8-byte limb"));
+        let (lo, hi) = if x >= GOLDILOCKS_P {
+            (x - GOLDILOCKS_P, 1u64)
+        } else {
+            (x, 0u64)
+        };
+        E::from_basis_coefficients_slice(&[Goldilocks::new(lo), Goldilocks::new(hi)])
+            .expect("degree-2 extension")
+    })
+}
+
 /// Primitive `2^log_n`-th root of unity in `Goldilocks^*`.
 #[inline]
 pub fn two_adic_root_of_unity(log_n: u32) -> Result<Goldilocks, FieldError> {
@@ -744,6 +777,39 @@ mod tests {
                 expected.extend_from_slice(&f_to_le_bytes(e));
             }
             assert_eq!(got, expected, "mismatch for len={len}");
+        }
+    }
+
+    #[test]
+    fn digest_to_k2_limbs_is_canonical_and_injective() {
+        let word_sets: [[u64; 4]; 4] = [
+            [0, 0, 0, 0],
+            [u64::MAX, u64::MAX, u64::MAX, u64::MAX],
+            [0, GOLDILOCKS_P - 1, GOLDILOCKS_P, u64::MAX],
+            [
+                GOLDILOCKS_P - 2,
+                GOLDILOCKS_P + 1,
+                1u64 << 63,
+                0xdead_beef_cafe_babe,
+            ],
+        ];
+        for words in word_sets {
+            let mut digest = [0u8; 32];
+            for (j, w) in words.iter().enumerate() {
+                digest[8 * j..8 * (j + 1)].copy_from_slice(&w.to_le_bytes());
+            }
+            let limbs = digest_to_k2_limbs(&digest);
+            let limbs_generic = digest_to_ext_limbs::<K2>(&digest);
+            assert_eq!(limbs, limbs_generic);
+            for (j, &limb) in limbs.iter().enumerate() {
+                let basis: &[Goldilocks] = limb.as_basis_coefficients_slice();
+                let c0 = basis[0].as_canonical_u64();
+                let c1 = basis[1].as_canonical_u64();
+                assert!(c0 < GOLDILOCKS_P);
+                assert!(c1 <= 1);
+                let reconstructed = u128::from(c0) + u128::from(c1) * u128::from(GOLDILOCKS_P);
+                assert_eq!(reconstructed, u128::from(words[j]));
+            }
         }
     }
 

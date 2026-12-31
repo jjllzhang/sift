@@ -305,8 +305,10 @@ pub fn hash_internal<H: HashBackend>(
 pub struct MerkleTree<H: HashBackend> {
     pub tree_index: u8,
     pub log_n: usize,
+    /// Authenticated height of this tree (`log_n` for a full tree, `subtree_height` for a forest).
+    pub height: usize,
     pub params_id: [u8; 8],
-    /// Heap-indexed internal nodes for heights 1..=log_n (length == 1 << log_n; for log_n == 0, length == 2 with root at [1]).
+    /// Heap-indexed internal nodes for heights 1..=height (length == 1 << log_n; for log_n == 0, length == 2 with root at [1]).
     nodes: Vec<Digest>,
     _marker: PhantomData<H>,
 }
@@ -327,17 +329,72 @@ impl<H: HashBackend> MerkleTree<H> {
             return Self {
                 tree_index,
                 log_n,
+                height: 0,
                 params_id,
                 nodes: vec![[0u8; 32], root],
                 _marker: PhantomData,
             };
         }
 
+        Self::build_f_with_height(tree_index, params_id, table, width, log_n, log_n)
+    }
+
+    /// Build a truncated binary Merkle forest of height `subtree_height` (`1 <= subtree_height <= log_n`)
+    /// over base-field table `table`, exposing `2^(log_n - subtree_height)` subtree roots via
+    /// [`MerkleTree::subtree_roots`].
+    pub fn build_f_forest(
+        tree_index: u8,
+        params_id: [u8; 8],
+        table: &[F],
+        width: usize,
+        subtree_height: usize,
+    ) -> Self {
+        assert_eq!(table.len() % width, 0);
+        let n = table.len() / width;
+        assert!(n.is_power_of_two());
+        assert!(
+            n <= (1usize << 32),
+            "leaf count exceeds 32-bit header address"
+        );
+        let log_n = n.trailing_zeros() as usize;
+        assert!(
+            (1..=log_n).contains(&subtree_height),
+            "subtree_height={subtree_height} must be in 1..={log_n}"
+        );
+        Self::build_f_with_height(tree_index, params_id, table, width, log_n, subtree_height)
+    }
+
+    fn build_f_with_height(
+        tree_index: u8,
+        params_id: [u8; 8],
+        table: &[F],
+        width: usize,
+        log_n: usize,
+        height: usize,
+    ) -> Self {
+        let n = 1usize << log_n;
         let half = n >> 1;
+        let cut = log_n - height;
+        let unused_end = 1usize << cut;
         let mut nodes: Vec<Digest> = Vec::with_capacity(n);
         {
             let uninit = &mut nodes.spare_capacity_mut()[..n];
-            uninit[0].write([0u8; 32]);
+            #[cfg(feature = "parallel")]
+            if unused_end >= 16384 {
+                uninit[..unused_end].par_chunks_mut(4096).for_each(|chunk| {
+                    for slot in chunk {
+                        slot.write([0u8; 32]);
+                    }
+                });
+            } else {
+                for slot in &mut uninit[..unused_end] {
+                    slot.write([0u8; 32]);
+                }
+            }
+            #[cfg(not(feature = "parallel"))]
+            for slot in &mut uninit[..unused_end] {
+                slot.write([0u8; 32]);
+            }
             // Build height 1 in 16-pair SIMD batches directly from sibling leaf pairs in `table`.
             let build_h1_chunk =
                 |(leaf_batch, node_batch): &mut (LeafBatchBuf, InternalBatchBuf),
@@ -398,20 +455,21 @@ impl<H: HashBackend> MerkleTree<H> {
 
             // SAFETY: `uninit[half..n]` (height 1) has just been fully initialized above.
             unsafe {
-                Self::build_upper_levels_uninit(tree_index, params_id, log_n, uninit);
+                Self::build_upper_levels_uninit(tree_index, params_id, log_n, height, uninit);
             }
         }
         // SAFETY:
-        // - index 0 was written above;
-        // - indices `[half..n)` (height 1) were written by the parallel loop above;
-        // - `build_upper_levels_uninit` wrote `[level_size..2*level_size)` for each `h in 2..=log_n`,
-        //   covering `[1..half)` inductively. Together `{0} U [1..half) U [half..n) == 0..n`.
+        // - indices `[0..unused_end)` were zero-initialized above;
+        // - indices `[half..n)` (height 1) were written by the loop above;
+        // - `build_upper_levels_uninit` wrote `[level_size..2*level_size)` for `h in 2..=height`,
+        //   covering `[unused_end..half)` inductively. Together they cover `0..n`.
         unsafe {
             nodes.set_len(n);
         }
         Self {
             tree_index,
             log_n,
+            height,
             params_id,
             nodes,
             _marker: PhantomData,
@@ -438,6 +496,7 @@ impl<H: HashBackend> MerkleTree<H> {
             return Self {
                 tree_index,
                 log_n,
+                height: 0,
                 params_id,
                 nodes: vec![[0u8; 32], root],
                 _marker: PhantomData,
@@ -516,7 +575,7 @@ impl<H: HashBackend> MerkleTree<H> {
 
             // SAFETY: `uninit[half..n]` (height 1) has just been fully initialized above.
             unsafe {
-                Self::build_upper_levels_uninit(tree_index, params_id, log_n, uninit);
+                Self::build_upper_levels_uninit(tree_index, params_id, log_n, log_n, uninit);
             }
         }
         // SAFETY:
@@ -530,25 +589,28 @@ impl<H: HashBackend> MerkleTree<H> {
         Self {
             tree_index,
             log_n,
+            height: log_n,
             params_id,
             nodes,
             _marker: PhantomData,
         }
     }
 
-    /// Initialize heights `2..=log_n` (indices `1..half`) in `nodes` directly into `MaybeUninit`.
+    /// Initialize heights `2..=max_height` in `nodes` directly into `MaybeUninit`.
     ///
     /// # Safety
-    /// Caller must ensure `nodes.len() == 1 << log_n` (`log_n >= 1`) and `nodes[half..n]`
-    /// (height 1) are already initialized.
+    /// Caller must ensure `nodes.len() == 1 << log_n` (`1 <= max_height <= log_n`) and
+    /// `nodes[half..n]` (height 1) are already initialized.
     unsafe fn build_upper_levels_uninit(
         tree_index: u8,
         params_id: [u8; 8],
         log_n: usize,
+        max_height: usize,
         nodes: &mut [MaybeUninit<Digest>],
     ) {
         debug_assert_eq!(nodes.len(), 1usize << log_n);
-        for h in 2..=log_n {
+        debug_assert!((1..=log_n).contains(&max_height));
+        for h in 2..=max_height {
             let level_size = 1usize << (log_n - h);
             let (low, high) = nodes.split_at_mut(level_size * 2);
             let parents = &mut low[level_size..level_size * 2];
@@ -656,7 +718,7 @@ impl<H: HashBackend> MerkleTree<H> {
             let t_up = std::time::Instant::now();
             // SAFETY: caller contract guarantees `uninit[half..n]` is fully initialized.
             unsafe {
-                Self::build_upper_levels_uninit(tree_index, params_id, log_n, uninit);
+                Self::build_upper_levels_uninit(tree_index, params_id, log_n, log_n, uninit);
             }
             upper_ms = t_up.elapsed().as_secs_f64() * 1000.0;
         }
@@ -668,6 +730,7 @@ impl<H: HashBackend> MerkleTree<H> {
             Self {
                 tree_index,
                 log_n,
+                height: log_n,
                 params_id,
                 nodes,
                 _marker: PhantomData,
@@ -684,12 +747,24 @@ impl<H: HashBackend> MerkleTree<H> {
 
     #[inline(always)]
     pub fn root(&self) -> Digest {
+        debug_assert_eq!(self.height, self.log_n, "root() called on truncated forest");
         self.nodes[1]
+    }
+
+    /// Zero-copy slice of all `2^(log_n - height)` subtree roots in ascending subtree index order.
+    #[inline]
+    pub fn subtree_roots(&self) -> &[Digest] {
+        if self.log_n == 0 {
+            return &self.nodes[1..2];
+        }
+        let cut = self.log_n - self.height;
+        let start = 1usize << cut;
+        &self.nodes[start..start * 2]
     }
 
     #[inline(always)]
     fn internal_node(&self, height: usize, addr: usize) -> Digest {
-        debug_assert!(height >= 1 && height <= self.log_n);
+        debug_assert!(height >= 1 && height <= self.height);
         let level_start = 1usize << (self.log_n - height);
         self.nodes[level_start + addr]
     }
@@ -702,7 +777,7 @@ impl<H: HashBackend> MerkleTree<H> {
         width: usize,
         sorted_unique_leaves: &[usize],
     ) -> Vec<Digest> {
-        let positions = compute_sibling_positions(self.log_n, sorted_unique_leaves);
+        let positions = compute_sibling_positions(self.height, sorted_unique_leaves);
         let mut siblings = Vec::with_capacity(positions.len());
         for (h, addr) in positions {
             if h == 0 {
@@ -721,7 +796,7 @@ impl<H: HashBackend> MerkleTree<H> {
         width: usize,
         sorted_unique_leaves: &[usize],
     ) -> Vec<Digest> {
-        let positions = compute_sibling_positions(self.log_n, sorted_unique_leaves);
+        let positions = compute_sibling_positions(self.height, sorted_unique_leaves);
         self.open_siblings_k_from_positions(&positions, |addr| {
             &table[addr * width..(addr + 1) * width]
         })
@@ -1046,10 +1121,13 @@ fn reduce_verify_level_batched<H: HashBackend>(
     Ok(internal_hashes)
 }
 
-/// Verify a single block's Merkle multiproof sequentially with 16-way SIMD batched hashing.
+/// Verify a single block's Merkle multiproof sequentially with 16-way SIMD batched hashing,
+/// reusing `cur` and `next` scratch buffers across blocks.
 fn verify_block_seq<H: HashBackend, E: ExtensionField<Goldilocks>>(
     params_id: [u8; 8],
     blk: &MerkleBlockProof<'_, E>,
+    cur: &mut Vec<(usize, Digest)>,
+    next: &mut Vec<(usize, Digest)>,
 ) -> Result<MerkleVerifyWork, &'static str> {
     let leaves = blk.sorted_unique_leaves;
     if leaves.len() != blk.columns.len() || leaves.is_empty() {
@@ -1058,10 +1136,10 @@ fn verify_block_seq<H: HashBackend, E: ExtensionField<Goldilocks>>(
     let leaf_bytes = blk.columns.leaf_bytes();
     let internal_bytes = MERKLE_HEADER_BYTES + 64;
 
-    let mut cur: Vec<(usize, Digest)> = Vec::with_capacity(leaves.len());
-    hash_queried_leaves_batched::<H, E>(blk.tree_index, params_id, leaves, blk.columns, &mut cur);
+    hash_queried_leaves_batched::<H, E>(blk.tree_index, params_id, leaves, blk.columns, cur);
+    next.clear();
+    next.reserve(cur.len());
 
-    let mut next: Vec<(usize, Digest)> = Vec::with_capacity(cur.len());
     let mut node_batch = InternalBatchBuf::new(blk.tree_index, 1, params_id);
     let mut sib_cursor = 0usize;
     let mut internal_hashes = 0u64;
@@ -1070,12 +1148,12 @@ fn verify_block_seq<H: HashBackend, E: ExtensionField<Goldilocks>>(
         internal_hashes += reduce_verify_level_batched::<H>(
             &mut node_batch,
             (h + 1) as u8,
-            &cur,
+            cur,
             blk.siblings,
             &mut sib_cursor,
-            &mut next,
+            next,
         )?;
-        std::mem::swap(&mut cur, &mut next);
+        std::mem::swap(cur, next);
     }
 
     if sib_cursor != blk.siblings.len() {
@@ -1095,14 +1173,80 @@ fn verify_block_seq<H: HashBackend, E: ExtensionField<Goldilocks>>(
     })
 }
 
+/// Verify a deduplicated base-field Merkle forest multiproof up to `subtree_height`
+/// (single-threaded 16-way SIMD), returning sorted reconstructed `(subtree_idx, digest)` pairs
+/// and exact Merkle hashing work.
+pub fn verify_forest_f<H: HashBackend, E: ExtensionField<Goldilocks>>(
+    tree_index: u8,
+    subtree_height: usize,
+    params_id: [u8; 8],
+    sorted_unique_leaves: &[usize],
+    columns: MerkleLeafColumns<'_, E>,
+    siblings: &[Digest],
+) -> Result<(Vec<(usize, Digest)>, MerkleVerifyWork), &'static str> {
+    if sorted_unique_leaves.len() != columns.len() || sorted_unique_leaves.is_empty() {
+        return Err("mismatched queried leaves and column count");
+    }
+    let leaf_bytes = columns.leaf_bytes();
+    let internal_bytes = MERKLE_HEADER_BYTES + 64;
+
+    let mut cur: Vec<(usize, Digest)> = Vec::with_capacity(sorted_unique_leaves.len());
+    hash_queried_leaves_batched::<H, E>(
+        tree_index,
+        params_id,
+        sorted_unique_leaves,
+        columns,
+        &mut cur,
+    );
+
+    let mut next: Vec<(usize, Digest)> = Vec::with_capacity(cur.len());
+    let mut node_batch = InternalBatchBuf::new(tree_index, 1, params_id);
+    let mut sib_cursor = 0usize;
+    let mut internal_hashes = 0u64;
+
+    for h in 0..subtree_height {
+        internal_hashes += reduce_verify_level_batched::<H>(
+            &mut node_batch,
+            (h + 1) as u8,
+            &cur,
+            siblings,
+            &mut sib_cursor,
+            &mut next,
+        )?;
+        std::mem::swap(&mut cur, &mut next);
+    }
+
+    if sib_cursor != siblings.len() {
+        return Err("extra unused Merkle forest siblings");
+    }
+
+    let leaf_count = sorted_unique_leaves.len() as u64;
+    let work = MerkleVerifyWork {
+        leaf_hashes: leaf_count,
+        internal_hashes,
+        total_nodes: leaf_count + internal_hashes,
+        total_permutations: leaf_count * H::permutations_for_bytes(leaf_bytes)
+            + internal_hashes * H::permutations_for_bytes(internal_bytes),
+    };
+    Ok((cur, work))
+}
+
 /// Verify one or more deduplicated Merkle multiproofs sequentially with 16-way SIMD batched hashing.
 pub fn verify_multiproofs_batch<H: HashBackend, E: ExtensionField<Goldilocks>>(
     params_id: [u8; 8],
     blocks: &[MerkleBlockProof<'_, E>],
 ) -> Result<MerkleVerifyWork, (usize, &'static str)> {
+    let max_leaves = blocks
+        .iter()
+        .map(|b| b.sorted_unique_leaves.len())
+        .max()
+        .unwrap_or(0);
+    let mut cur: Vec<(usize, Digest)> = Vec::with_capacity(max_leaves);
+    let mut next: Vec<(usize, Digest)> = Vec::with_capacity(max_leaves);
     let mut total = MerkleVerifyWork::default();
     for (blk_idx, blk) in blocks.iter().enumerate() {
-        let work = verify_block_seq::<H, E>(params_id, blk).map_err(|r| (blk_idx, r))?;
+        let work = verify_block_seq::<H, E>(params_id, blk, &mut cur, &mut next)
+            .map_err(|r| (blk_idx, r))?;
         total.add_assign(work);
     }
     Ok(total)
@@ -1245,6 +1389,66 @@ mod tests {
             .expect("K3 verify must pass");
             assert_eq!(wk1.leaf_hashes, queried.len() as u64);
         }
+    }
+
+    #[test]
+    fn merkle_forest_build_open_and_verify() {
+        fn check_forest<H: HashBackend>() {
+            let params_id = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+            for &(log_n, subtree_height) in &[(6usize, 3usize), (8, 4), (10, 5), (5, 5)] {
+                let n = 1usize << log_n;
+                let width = 8usize;
+                let table: Vec<F> = (0..n * width)
+                    .map(|i| F::new((i as u64).wrapping_mul(31) + 7))
+                    .collect();
+                let forest =
+                    MerkleTree::<H>::build_f_forest(0, params_id, &table, width, subtree_height);
+                let expected_subtrees = 1usize << (log_n - subtree_height);
+                assert_eq!(forest.subtree_roots().len(), expected_subtrees);
+
+                let mut queried: Vec<usize> = [0, 1, 2, 7, 8, 9, 15, 31, n / 2, n - 2, n - 1]
+                    .into_iter()
+                    .filter(|&x| x < n)
+                    .collect();
+                queried.sort_unstable();
+                queried.dedup();
+
+                let cols: Vec<Vec<F>> = queried
+                    .iter()
+                    .map(|&idx| table[idx * width..(idx + 1) * width].to_vec())
+                    .collect();
+                let sibs = forest.open_siblings_f(&table, width, &queried);
+                assert_eq!(
+                    sibs.len(),
+                    count_sibling_positions(subtree_height, &queried)
+                );
+
+                let (reconstructed, work) = verify_forest_f::<H, crate::algebra::field::K2>(
+                    0,
+                    subtree_height,
+                    params_id,
+                    &queried,
+                    MerkleLeafColumns::Base(&cols),
+                    &sibs,
+                )
+                .expect("forest verify must pass");
+
+                let mut expected_subs: Vec<usize> =
+                    queried.iter().map(|&idx| idx >> subtree_height).collect();
+                expected_subs.sort_unstable();
+                expected_subs.dedup();
+                assert_eq!(reconstructed.len(), expected_subs.len());
+                for (&(sub_idx, digest), &exp_sub) in reconstructed.iter().zip(expected_subs.iter())
+                {
+                    assert_eq!(sub_idx, exp_sub);
+                    assert_eq!(digest, forest.subtree_roots()[sub_idx]);
+                }
+                assert_eq!(work.leaf_hashes, queried.len() as u64);
+                assert_eq!(work.total_nodes, work.leaf_hashes + work.internal_hashes);
+            }
+        }
+        check_forest::<Sha3Backend>();
+        check_forest::<Blake3Backend>();
     }
 
     #[test]

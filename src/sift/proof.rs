@@ -1,8 +1,8 @@
 //! Commitment, proof, error, and instrumentation types for Sift.
 
 use crate::algebra::field::{
-    ExtensionField, F, FieldError, Goldilocks, K, ext_bytes, ext_extend_le, ext_from_le_slice,
-    f_to_le_bytes,
+    BASE_BYTES, ExtensionField, F, FieldError, Goldilocks, K, ext_bytes, ext_extend_le,
+    ext_from_le_slice, f_to_le_bytes,
 };
 use crate::hash::{Digest, HashBackend};
 use crate::merkle::MerkleTree;
@@ -84,10 +84,13 @@ pub(crate) fn hex_digest(d: &Digest) -> String {
     s
 }
 
-/// Public commitment `cm = (R_0, (v_i^{(0)})_{i=1}^{h_0})`.
+/// Public commitment `cm = (R_0, (v_i^{(0)})_{i=1}^{h_0})` (or for Canopy,
+/// `(R_Y, (v_j^{(Z)})_{j=1}^{h_Z}, (v_i^{(0)})_{i=1}^{h_0})`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commitment<E: ExtensionField<Goldilocks> = K> {
     pub root: Digest,
+    /// Early OOD evaluations on `Z` (empty for non-Canopy plans, length `h_Z` for Canopy).
+    pub early_evals: Vec<E>,
     pub evals: Vec<E>,
 }
 
@@ -99,13 +102,19 @@ impl Commitment<K> {
 
 impl<E: ExtensionField<Goldilocks>> Commitment<E> {
     pub fn expected_bytes_ext(plan: &Plan) -> usize {
-        32 + ext_bytes::<E>() * plan.steps[0].h
+        let h_z = plan.canopy.as_ref().map_or(0, |c| c.h_z);
+        32 + ext_bytes::<E>() * (h_z + plan.steps[0].h)
     }
 
-    /// Canonical zero-framing serialization: 32-byte root followed by `h_0 * ext_bytes::<E>()` LE elements.
+    /// Canonical zero-framing serialization: 32-byte root followed by `early_evals` (Canopy)
+    /// and `h_0` LE elements.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(32 + self.evals.len() * ext_bytes::<E>());
+        let eb = ext_bytes::<E>();
+        let mut out = Vec::with_capacity(32 + (self.early_evals.len() + self.evals.len()) * eb);
         out.extend_from_slice(&self.root);
+        for &v in &self.early_evals {
+            ext_extend_le(v, &mut out);
+        }
         for &v in &self.evals {
             ext_extend_le(v, &mut out);
         }
@@ -124,15 +133,33 @@ impl<E: ExtensionField<Goldilocks>> Commitment<E> {
         }
         let mut root = [0u8; 32];
         root.copy_from_slice(&bytes[0..32]);
+        let h_z = plan.canopy.as_ref().map_or(0, |c| c.h_z);
         let h0 = plan.steps[0].h;
         let eb = ext_bytes::<E>();
+        let mut early_evals = Vec::with_capacity(h_z);
+        for i in 0..h_z {
+            let off = 32 + i * eb;
+            early_evals.push(ext_from_le_slice::<E>(&bytes[off..off + eb])?);
+        }
+        let evals_base = 32 + h_z * eb;
         let mut evals = Vec::with_capacity(h0);
         for i in 0..h0 {
-            let off = 32 + i * eb;
+            let off = evals_base + i * eb;
             evals.push(ext_from_le_slice::<E>(&bytes[off..off + eb])?);
         }
-        Ok(Self { root, evals })
+        Ok(Self {
+            root,
+            early_evals,
+            evals,
+        })
     }
+}
+
+/// Extra private prover state retained across openings for `Sift* with Canopy`.
+pub struct CanopyProverState<H: HashBackend, E: ExtensionField<Goldilocks> = K> {
+    pub z_vec: Vec<E>,
+    pub tree_y: MerkleTree<H>,
+    pub early_points: Vec<Vec<E>>,
 }
 
 /// Private prover state produced by `commit` and reused across `open` calls.
@@ -146,6 +173,7 @@ pub struct ProverState<H: HashBackend, E: ExtensionField<Goldilocks> = K> {
     pub commit_link: Digest,
     pub init_points: Vec<Vec<E>>,
     pub commit_transcript: TranscriptState,
+    pub canopy: Option<CanopyProverState<H, E>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +203,88 @@ pub enum BlockOpening<E: ExtensionField<Goldilocks> = K> {
         columns: Vec<Vec<E>>,
         siblings: Vec<Digest>,
     },
+    DualExt {
+        columns_g: Vec<Vec<E>>,
+        siblings_g: Vec<Digest>,
+        columns_y: Vec<Vec<E>>,
+        siblings_y: Vec<Digest>,
+    },
+}
+
+impl<E: ExtensionField<Goldilocks>> BlockOpening<E> {
+    /// Exact canonical byte length of this opening (zero framing).
+    pub fn serialized_len(&self) -> usize {
+        let eb = ext_bytes::<E>();
+        match self {
+            Self::Base { columns, siblings } => {
+                let elems: usize = columns.iter().map(Vec::len).sum();
+                elems * BASE_BYTES + siblings.len() * 32
+            }
+            Self::Ext { columns, siblings } => {
+                let elems: usize = columns.iter().map(Vec::len).sum();
+                elems * eb + siblings.len() * 32
+            }
+            Self::DualExt {
+                columns_g,
+                siblings_g,
+                columns_y,
+                siblings_y,
+            } => {
+                let elems_g: usize = columns_g.iter().map(Vec::len).sum();
+                let elems_y: usize = columns_y.iter().map(Vec::len).sum();
+                (elems_g + elems_y) * eb + (siblings_g.len() + siblings_y.len()) * 32
+            }
+        }
+    }
+
+    /// Append this opening's canonical zero-framing bytes to `out`.
+    pub fn write_bytes(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Base { columns, siblings } => {
+                for col in columns {
+                    for &v in col {
+                        out.extend_from_slice(&f_to_le_bytes(v));
+                    }
+                }
+                for sib in siblings {
+                    out.extend_from_slice(sib);
+                }
+            }
+            Self::Ext { columns, siblings } => {
+                for col in columns {
+                    for &v in col {
+                        ext_extend_le(v, out);
+                    }
+                }
+                for sib in siblings {
+                    out.extend_from_slice(sib);
+                }
+            }
+            Self::DualExt {
+                columns_g,
+                siblings_g,
+                columns_y,
+                siblings_y,
+            } => {
+                for col in columns_g {
+                    for &v in col {
+                        ext_extend_le(v, out);
+                    }
+                }
+                for sib in siblings_g {
+                    out.extend_from_slice(sib);
+                }
+                for col in columns_y {
+                    for &v in col {
+                        ext_extend_le(v, out);
+                    }
+                }
+                for sib in siblings_y {
+                    out.extend_from_slice(sib);
+                }
+            }
+        }
+    }
 }
 
 /// Opening proof `pi` (direct terminal verification against explicit `terminal_g in E^{2^z}`).
@@ -183,12 +293,48 @@ pub struct Proof<E: ExtensionField<Goldilocks> = K> {
     pub blocks: Vec<BlockMsg<E>>,
     pub terminal_g: Vec<E>,
     pub openings: Vec<BlockOpening<E>>,
+    /// When `true`, serialize openings in strict interaction chronological order
+    /// (`folds || next_root || next_init_evals || opening[i]`).
+    pub authenticated_shift_fs: bool,
 }
 
 impl<E: ExtensionField<Goldilocks>> Proof<E> {
     /// Canonical zero-framing serialization matching the analytic communication cost model.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(200 * 1024);
+        if self.authenticated_shift_fs {
+            debug_assert_eq!(self.blocks.len(), self.openings.len());
+            let num_blocks = self.blocks.len();
+            for blk_idx in 0..num_blocks {
+                for fold in &self.blocks[blk_idx].folds {
+                    ext_extend_le(fold.h0, &mut out);
+                    ext_extend_le(fold.h2, &mut out);
+                    for &s in &fold.slopes {
+                        ext_extend_le(s, &mut out);
+                    }
+                    for &(p0, p1) in &fold.fresh_pairs {
+                        ext_extend_le(p0, &mut out);
+                        ext_extend_le(p1, &mut out);
+                    }
+                }
+                if blk_idx + 1 < num_blocks {
+                    let next = &self.blocks[blk_idx + 1];
+                    if let Some(root) = &next.root {
+                        out.extend_from_slice(root);
+                    }
+                    for &v in &next.init_evals {
+                        ext_extend_le(v, &mut out);
+                    }
+                    self.openings[blk_idx].write_bytes(&mut out);
+                } else {
+                    for &g in &self.terminal_g {
+                        ext_extend_le(g, &mut out);
+                    }
+                    self.openings[blk_idx].write_bytes(&mut out);
+                }
+            }
+            return out;
+        }
         for blk in &self.blocks {
             if let Some(root) = &blk.root {
                 out.extend_from_slice(root);
@@ -212,28 +358,7 @@ impl<E: ExtensionField<Goldilocks>> Proof<E> {
             ext_extend_le(g, &mut out);
         }
         for opening in &self.openings {
-            match opening {
-                BlockOpening::Base { columns, siblings } => {
-                    for col in columns {
-                        for &v in col {
-                            out.extend_from_slice(&f_to_le_bytes(v));
-                        }
-                    }
-                    for sib in siblings {
-                        out.extend_from_slice(sib);
-                    }
-                }
-                BlockOpening::Ext { columns, siblings } => {
-                    for col in columns {
-                        for &v in col {
-                            ext_extend_le(v, &mut out);
-                        }
-                    }
-                    for sib in siblings {
-                        out.extend_from_slice(sib);
-                    }
-                }
-            }
+            opening.write_bytes(&mut out);
         }
         out
     }

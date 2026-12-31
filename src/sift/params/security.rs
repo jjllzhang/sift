@@ -242,6 +242,16 @@ pub(crate) fn pin_groups_for_step(
 /// returning `sec >= target_bits` strictly satisfies `sum(local_errors) <= 2^-target_bits`.
 pub fn exact_security_bits(plan: &Plan) -> Result<f64, PlanError> {
     plan.validate()?;
+    if plan.is_v4_auth()
+        || plan
+            .steps
+            .iter()
+            .any(|s| s.loss > 0 || s.collinearity_t > 0)
+    {
+        return Err(PlanError(
+            "exact_security_bits applies only to legacy zero-loss derived schedules".into(),
+        ));
+    }
     let q = field_size_for_ext(plan.ext);
     let g = plan.g;
     let t_thresh: BigUint = &q >> ((g + 1) as usize);
@@ -332,9 +342,13 @@ pub fn exact_security_bits(plan: &Plan) -> Result<f64, PlanError> {
     Ok(scale as f64 - biguint_log2(&total_scaled))
 }
 
-/// Analytic expected occupied leaves, sibling hashes, and total authenticated nodes in a
-/// depth-`u` binary Merkle tree with `t` uniformly sampled queries (deduplicated).
-pub fn analytic_auth(u: usize, t: usize) -> (f64, f64, f64) {
+/// Analytic expected `(occupied_leaves, sibling_hashes, total_hashed_nodes)` in a depth-`u`
+/// binary Merkle forest truncated at depth `cut` (`0 <= cut <= u`, subtree height `u - cut`)
+/// with `t` uniformly sampled queries (deduplicated).
+///
+/// For `cut == 0`, this is strictly identical to [`analytic_auth`].
+pub fn analytic_auth_cut(u: usize, t: usize, cut: usize) -> (f64, f64, f64) {
+    debug_assert!(cut <= u);
     let nodes = |i: usize| -> f64 {
         if i == 0 {
             1.0
@@ -344,8 +358,15 @@ pub fn analytic_auth(u: usize, t: usize) -> (f64, f64, f64) {
         }
     };
     let v = nodes(u);
-    let internal: f64 = (0..u).map(nodes).sum();
-    (v, internal + 1.0 - v, internal + v)
+    let v_cut = nodes(cut);
+    let internal: f64 = (cut..u).map(nodes).sum();
+    (v, internal + v_cut - v, internal + v)
+}
+
+/// Analytic expected occupied leaves, sibling hashes, and total authenticated nodes in a
+/// depth-`u` binary Merkle tree with `t` uniformly sampled queries (deduplicated).
+pub fn analytic_auth(u: usize, t: usize) -> (f64, f64, f64) {
+    analytic_auth_cut(u, t, 0)
 }
 
 /// Analytic `(bytes, merkle_nodes, field_mults)` cost of one block step under direct terminal

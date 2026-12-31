@@ -153,6 +153,13 @@ impl AssistedTemplate {
             mca_exceptions: 0,
             order: self.order,
             groups: 1, // populated with exact `pin_groups_for_step` after DP finishes
+            loss: 0,
+            physical_b: 0,
+            trees: 1,
+            subtrees: false,
+            log2_c: 0,
+            collinearity_t: 0,
+            fresh_groups: Vec::new(),
         }
     }
 }
@@ -367,6 +374,9 @@ fn finalize_plan(
         steps,
         field_draws: [0, 0],
         security: 0.0,
+        variant_name: None,
+        authenticated_shift_fs: false,
+        canopy: None,
     };
 
     let security = exact_security_bits(&plan)?;

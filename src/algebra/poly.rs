@@ -1618,6 +1618,8 @@ pub fn dot_col_k<E: ExtensionField<Goldilocks>>(col: &[E], weights: &[E]) -> E {
 pub enum DeferredKind<E: ExtensionField<Goldilocks> = K> {
     Eq(Vec<E>),
     Pow(Goldilocks),
+    /// Standard basis vector `e_idx`, evaluated directly without `mle_k_batch`.
+    Basis(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -1686,6 +1688,16 @@ pub fn eval_deferred_direct<E: ExtensionField<Goldilocks>>(
                     pow_cnt = 0;
                 }
             }
+            DeferredKind::Basis(idx) => {
+                let mut wt = E::ONE;
+                let mut cur_idx = *idx;
+                for &ri in prefix {
+                    wt *= if (cur_idx & 1) == 1 { ri } else { E::ONE - ri };
+                    cur_idx >>= 1;
+                }
+                debug_assert!(cur_idx < terminal_g.len());
+                local += term.coeff * wt * terminal_g[cur_idx];
+            }
         }
     }
     if eq_cnt > 0 {
@@ -1707,6 +1719,72 @@ pub fn eval_deferred_direct<E: ExtensionField<Goldilocks>>(
 mod tests {
     use super::*;
     use crate::algebra::field::{K2, K3};
+
+    #[test]
+    fn deferred_basis_matches_boolean_eq() {
+        fn check_basis<E: ExtensionField<Goldilocks>>(make_e: impl Fn(u64) -> E) {
+            for z in [2usize, 4, 7] {
+                let total_chals = 6usize;
+                let challenges: Vec<E> = (0..total_chals)
+                    .map(|i| make_e(i as u64 * 17 + 3))
+                    .collect();
+                let terminal_g: Vec<E> = (0..(1usize << z))
+                    .map(|i| make_e(i as u64 * 29 + 11))
+                    .collect();
+                for start_chal in [0usize, 2, 4, 6] {
+                    let dim = (total_chals - start_chal) + z;
+                    let max_idx = 1usize << dim;
+                    let indices = [
+                        0usize,
+                        1,
+                        2,
+                        3,
+                        5,
+                        max_idx / 3,
+                        max_idx / 2,
+                        max_idx - 2,
+                        max_idx - 1,
+                    ];
+                    let mut basis_terms = Vec::new();
+                    let mut eq_terms = Vec::new();
+                    for (t_i, &idx) in indices.iter().enumerate() {
+                        let idx = idx % max_idx;
+                        let coeff = make_e(t_i as u64 * 43 + 7);
+                        let bool_vec: Vec<E> = (0..dim)
+                            .map(|bit| {
+                                if ((idx >> bit) & 1) == 1 {
+                                    E::ONE
+                                } else {
+                                    E::ZERO
+                                }
+                            })
+                            .collect();
+                        basis_terms.push(DeferredTerm {
+                            coeff,
+                            start_chal,
+                            kind: DeferredKind::Basis(idx),
+                        });
+                        eq_terms.push(DeferredTerm {
+                            coeff,
+                            start_chal,
+                            kind: DeferredKind::Eq(bool_vec),
+                        });
+                    }
+                    let got = eval_deferred_direct(&basis_terms, &challenges, &terminal_g);
+                    let expected = eval_deferred_direct(&eq_terms, &challenges, &terminal_g);
+                    assert_eq!(got, expected, "z={z} start_chal={start_chal}");
+                }
+            }
+        }
+        check_basis(|x| K2::new([Goldilocks::new(x * 7 + 1), Goldilocks::new(x * 13 + 5)]));
+        check_basis(|x| {
+            K3::new([
+                Goldilocks::new(x * 7 + 1),
+                Goldilocks::new(x * 13 + 5),
+                Goldilocks::new(x * 19 + 9),
+            ])
+        });
+    }
 
     #[test]
     fn mle_k_batch_matches_scalar_across_sizes_and_counts() {

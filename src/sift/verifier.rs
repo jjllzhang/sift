@@ -1,17 +1,21 @@
-//! Sift sublinear verifier with canonical proof parsing, Merkle multiproof verification,
-//! and direct terminal checking.
+//! Sift sublinear verifier with canonical proof parsing, Merkle multiproof & forest
+//! verification, and direct terminal checking (single-threaded SIMD).
 
 use crate::algebra::field::{
-    BASE_BYTES, ExtensionField, F, Goldilocks, K, PrimeCharacteristicRing, ext_bytes,
-    ext_from_le_slice, f_from_le_slice, lerp, two_adic_root_of_unity, verify_field_parameters,
+    BASE_BYTES, ExtensionField, F, Goldilocks, K, PrimeCharacteristicRing, digest_to_ext_limbs,
+    ext_bytes, ext_from_le_slice, f_from_le_slice, lerp, two_adic_root_of_unity,
+    verify_field_parameters,
 };
 use crate::algebra::ntt::horner_k_at_base_batch;
 use crate::algebra::poly::{
     DeferredKind, DeferredTerm, dot_col_f, dot_col_k, eq_table, eval_deferred_direct, mle_k_batch,
 };
-use crate::hash::{Digest, HashBackend, compute_params_hash, params_id_from_hash};
+use crate::hash::{
+    Digest, HashBackend, TREE_IDX_CANOPY_Y, compute_params_hash, params_id_from_hash,
+};
 use crate::merkle::{
-    MerkleBlockProof, MerkleLeafColumns, count_sibling_positions, verify_multiproofs_batch,
+    MerkleBlockProof, MerkleLeafColumns, MerkleVerifyWork, count_sibling_positions,
+    verify_forest_f, verify_multiproofs_batch,
 };
 use crate::sift::params::Plan;
 use crate::sift::proof::{Commitment, PcsError, VerifyMetrics, check_plan_ext, hex_digest};
@@ -101,6 +105,89 @@ struct RecordedBlock<E: ExtensionField<Goldilocks>> {
     gamma_shift: Option<E>,
 }
 
+enum ParsedOpening<'a, E: ExtensionField<Goldilocks>> {
+    Base {
+        columns: Vec<F>,
+        width: usize,
+        siblings: &'a [Digest],
+    },
+    Ext {
+        columns: Vec<E>,
+        width: usize,
+        siblings: &'a [Digest],
+    },
+    DualExt {
+        columns_g: Vec<E>,
+        siblings_g: &'a [Digest],
+        columns_y: Vec<E>,
+        siblings_y: &'a [Digest],
+        width: usize,
+    },
+}
+
+fn parse_block_opening<'a, E: ExtensionField<Goldilocks>>(
+    reader: &mut ByteReader<'a>,
+    plan: &Plan,
+    blk_idx: usize,
+    unique_leaves: &[usize],
+) -> Result<(ParsedOpening<'a, E>, usize), PcsError> {
+    let step = &plan.steps[blk_idx];
+    let unique_count = unique_leaves.len();
+    let auth_height = if step.subtrees {
+        plan.canopy
+            .as_ref()
+            .expect("validated Canopy plan has canopy config")
+            .subtree_height
+    } else {
+        step.log_n()
+    };
+    let sib_count = count_sibling_positions(auth_height, unique_leaves);
+    let width = step.physical_width();
+    let elem_count = unique_count * width;
+
+    if blk_idx == 0 {
+        let mut columns = Vec::with_capacity(elem_count);
+        for _ in 0..elem_count {
+            columns.push(reader.read_f()?);
+        }
+        let siblings = reader.read_digest_slice(sib_count)?;
+        Ok((
+            ParsedOpening::Base {
+                columns,
+                width,
+                siblings,
+            },
+            sib_count,
+        ))
+    } else if step.num_trees() == 2 {
+        let columns_g = reader.read_k_vec(elem_count)?;
+        let siblings_g = reader.read_digest_slice(sib_count)?;
+        let columns_y = reader.read_k_vec(elem_count)?;
+        let siblings_y = reader.read_digest_slice(sib_count)?;
+        Ok((
+            ParsedOpening::DualExt {
+                columns_g,
+                siblings_g,
+                columns_y,
+                siblings_y,
+                width,
+            },
+            2 * sib_count,
+        ))
+    } else {
+        let columns = reader.read_k_vec(elem_count)?;
+        let siblings = reader.read_digest_slice(sib_count)?;
+        Ok((
+            ParsedOpening::Ext {
+                columns,
+                width,
+                siblings,
+            },
+            sib_count,
+        ))
+    }
+}
+
 /// Verify serialized commitment and proof bytes over the default quadratic extension `K = K2`
 /// (single-threaded SIMD verifier).
 pub fn verify_bytes<H: HashBackend>(
@@ -115,7 +202,7 @@ pub fn verify_bytes<H: HashBackend>(
 
 /// Verify serialized commitment and proof bytes over extension field `E` (`K2` or `K3`)
 /// with canonical proof parsing, predecessor-linked Fiat-Shamir replay, deduplicated Merkle
-/// verification, and direct terminal checking against explicit `g` (single-threaded SIMD).
+/// & forest verification, and direct terminal checking against explicit `g` (single-threaded SIMD).
 pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     plan: &Plan,
     cm_bytes: &[u8],
@@ -135,16 +222,33 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     }
 
     // Phase 1: Parse commitment + explicit transcript messages, replay FS predecessor chain,
-    // and parse deferred Merkle multiproof sections with exact length check.
+    // and parse Merkle multiproof sections with exact length check.
     let t_parse = Instant::now();
     let cm = Commitment::<E>::from_bytes(plan, cm_bytes)?;
+    let cm_root = cm.root;
+    let cm_early_evals = cm.early_evals;
     let params_hash = compute_params_hash::<H>(plan);
     let params_id = params_id_from_hash(&params_hash);
     let mut reader = ByteReader::new(proof_bytes);
 
     let step0 = &plan.steps[0];
     let mut transcript = Transcript::<H>::new(params_hash);
-    transcript.absorb_root(&cm.root);
+    transcript.absorb_root(&cm_root);
+
+    let early_points: Vec<Vec<E>> = if let Some(can) = &plan.canopy {
+        let a = step0.d - step0.b;
+        let pts: Vec<Vec<E>> = transcript.sample_power_group_points(
+            StepTag::CanopyEarlySeed,
+            can.h_z,
+            a,
+            can.z_groups,
+        )?;
+        transcript.absorb_k_slice(MsgTag::EarlyEvalVec, &cm_early_evals);
+        pts
+    } else {
+        Vec::new()
+    };
+
     let init_points0: Vec<Vec<E>> = transcript.sample_power_group_points(
         StepTag::CommitSeed,
         step0.h,
@@ -153,16 +257,23 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     )?;
 
     // Bind complete commitment and statement (z, y).
-    transcript.absorb_root(&cm.root);
+    transcript.absorb_root(&cm_root);
+    if plan.canopy.is_some() {
+        transcript.absorb_k_slice(MsgTag::EarlyEvalVec, &cm_early_evals);
+    }
     transcript.absorb_k_slice(MsgTag::EvalVec, &cm.evals);
     transcript.absorb_k_slice(MsgTag::StatementZ, z);
     transcript.absorb_k(MsgTag::StatementY, y);
 
     let num_blocks = plan.steps.len();
+    let total_folds: usize = plan.steps.iter().map(|s| s.b).sum();
     let mut recorded_blocks = Vec::with_capacity(num_blocks);
-    let mut all_challenges = Vec::with_capacity(plan.d - plan.z);
+    let mut all_challenges = Vec::with_capacity(total_folds);
+    let mut parsed_openings: Vec<ParsedOpening<'_, E>> = Vec::with_capacity(num_blocks);
+    let mut unique_leaves_per_block = Vec::with_capacity(num_blocks);
+    let mut siblings_per_block = Vec::with_capacity(num_blocks);
 
-    let mut cur_root = cm.root;
+    let mut cur_root = cm_root;
     let mut cur_init_points = init_points0;
     let mut cur_init_evals = cm.evals;
 
@@ -181,7 +292,7 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
             transcript.absorb_k_slice(MsgTag::Slopes, &slopes);
 
             let (fresh_points, fresh_pairs) = if step.kind.has_fresh_evals() {
-                let ng = plan.fresh_groups_for_dim(step, cur_d - 1)?;
+                let ng = step.fresh_groups_for_fold(plan, fold_idx)?;
                 let q_pts: Vec<Vec<E>> = transcript.sample_power_group_points(
                     StepTag::FoldFreshPoints,
                     step.c,
@@ -240,6 +351,16 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
             unique_leaves.sort_unstable();
             unique_leaves.dedup();
 
+            if plan.authenticated_shift_fs {
+                let open_start = reader.pos;
+                let (parsed, total_sibs) =
+                    parse_block_opening(&mut reader, plan, blk_idx, &unique_leaves)?;
+                transcript.absorb_shift_opening_bytes(&proof_bytes[open_start..reader.pos]);
+                unique_leaves_per_block.push(unique_leaves.len());
+                siblings_per_block.push(total_sibs);
+                parsed_openings.push(parsed);
+            }
+
             let gamma_shift: E = transcript.sample_k(StepTag::ShiftBatch);
 
             recorded_blocks.push(RecordedBlock {
@@ -265,6 +386,14 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
             unique_leaves.sort_unstable();
             unique_leaves.dedup();
 
+            if plan.authenticated_shift_fs {
+                let (parsed, total_sibs) =
+                    parse_block_opening(&mut reader, plan, blk_idx, &unique_leaves)?;
+                unique_leaves_per_block.push(unique_leaves.len());
+                siblings_per_block.push(total_sibs);
+                parsed_openings.push(parsed);
+            }
+
             recorded_blocks.push(RecordedBlock {
                 root: cur_root,
                 init_points: cur_init_points,
@@ -279,49 +408,13 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
         }
     }
 
-    enum ParsedOpening<'a, E: ExtensionField<Goldilocks>> {
-        Base {
-            columns: Vec<F>,
-            width: usize,
-            siblings: &'a [Digest],
-        },
-        Ext {
-            columns: Vec<E>,
-            width: usize,
-            siblings: &'a [Digest],
-        },
-    }
-
-    let mut parsed_openings: Vec<ParsedOpening<'_, E>> = Vec::with_capacity(num_blocks);
-    let mut unique_leaves_per_block = Vec::with_capacity(num_blocks);
-    let mut siblings_per_block = Vec::with_capacity(num_blocks);
-    for (blk_idx, (step, rblk)) in plan.steps.iter().zip(recorded_blocks.iter()).enumerate() {
-        let unique_count = rblk.unique_leaves.len();
-        let sib_count = count_sibling_positions(step.log_n(), &rblk.unique_leaves);
-        unique_leaves_per_block.push(unique_count);
-        siblings_per_block.push(sib_count);
-
-        let width = step.width();
-        let elem_count = unique_count * width;
-        if blk_idx == 0 {
-            let mut columns = Vec::with_capacity(elem_count);
-            for _ in 0..elem_count {
-                columns.push(reader.read_f()?);
-            }
-            let siblings = reader.read_digest_slice(sib_count)?;
-            parsed_openings.push(ParsedOpening::Base {
-                columns,
-                width,
-                siblings,
-            });
-        } else {
-            let columns = reader.read_k_vec(elem_count)?;
-            let siblings = reader.read_digest_slice(sib_count)?;
-            parsed_openings.push(ParsedOpening::Ext {
-                columns,
-                width,
-                siblings,
-            });
+    if !plan.authenticated_shift_fs {
+        for (blk_idx, rblk) in recorded_blocks.iter().enumerate() {
+            let (parsed, total_sibs) =
+                parse_block_opening(&mut reader, plan, blk_idx, &rblk.unique_leaves)?;
+            unique_leaves_per_block.push(rblk.unique_leaves.len());
+            siblings_per_block.push(total_sibs);
+            parsed_openings.push(parsed);
         }
     }
 
@@ -333,73 +426,174 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     }
     let parse_and_transcript_ms = t_parse.elapsed().as_secs_f64() * 1000.0;
 
-    // Phase 2: Merkle multiproof verification (1T sequential or single-barrier subtree parallel).
+    // Phase 2: Single-threaded 16-way SIMD Merkle verification (forest + dual-tree + full trees).
     let t_merkle = Instant::now();
-    let merkle_blocks: Vec<MerkleBlockProof<'_, E>> = (0..num_blocks)
-        .map(|blk_idx| {
-            let step = &plan.steps[blk_idx];
-            let rblk = &recorded_blocks[blk_idx];
-            let (columns, siblings) = match &parsed_openings[blk_idx] {
-                ParsedOpening::Base {
-                    columns,
-                    width,
-                    siblings,
-                } => (
-                    MerkleLeafColumns::FlatBase {
-                        data: columns.as_slice(),
-                        width: *width,
-                    },
-                    *siblings,
-                ),
-                ParsedOpening::Ext {
-                    columns,
-                    width,
-                    siblings,
-                } => (
-                    MerkleLeafColumns::FlatExt {
-                        data: columns.as_slice(),
-                        width: *width,
-                    },
-                    *siblings,
-                ),
-            };
-            MerkleBlockProof {
-                tree_index: blk_idx as u8,
-                log_n: step.log_n(),
-                expected_root: &rblk.root,
-                sorted_unique_leaves: &rblk.unique_leaves,
+    let mut merkle_work = MerkleVerifyWork::default();
+    let mut forest0_roots: Vec<(usize, Digest)> = Vec::new();
+    let mut merkle_blocks: Vec<MerkleBlockProof<'_, E>> = Vec::with_capacity(num_blocks + 1);
+    let mut block_ids: Vec<usize> = Vec::with_capacity(num_blocks + 1);
+
+    for blk_idx in 0..num_blocks {
+        let step = &plan.steps[blk_idx];
+        let rblk = &recorded_blocks[blk_idx];
+        if step.subtrees {
+            let can = plan
+                .canopy
+                .as_ref()
+                .expect("validated Canopy plan has canopy config");
+            let ParsedOpening::Base {
                 columns,
+                width,
                 siblings,
+            } = &parsed_openings[blk_idx]
+            else {
+                unreachable!("block 0 forest opening is always Base");
+            };
+            let (roots, forest_work) = verify_forest_f::<H, E>(
+                0,
+                can.subtree_height,
+                params_id,
+                &rblk.unique_leaves,
+                MerkleLeafColumns::FlatBase {
+                    data: columns.as_slice(),
+                    width: *width,
+                },
+                siblings,
+            )
+            .map_err(|reason| PcsError::MerkleVerificationFailed {
+                block: blk_idx,
+                reason,
+            })?;
+            forest0_roots = roots;
+            merkle_work.add_assign(forest_work);
+            continue;
+        }
+
+        match &parsed_openings[blk_idx] {
+            ParsedOpening::Base {
+                columns,
+                width,
+                siblings,
+            } => {
+                merkle_blocks.push(MerkleBlockProof {
+                    tree_index: blk_idx as u8,
+                    log_n: step.log_n(),
+                    expected_root: &rblk.root,
+                    sorted_unique_leaves: &rblk.unique_leaves,
+                    columns: MerkleLeafColumns::FlatBase {
+                        data: columns.as_slice(),
+                        width: *width,
+                    },
+                    siblings,
+                });
+                block_ids.push(blk_idx);
             }
-        })
-        .collect();
-    let merkle_work = verify_multiproofs_batch::<H, E>(params_id, &merkle_blocks)
-        .map_err(|(block, reason)| PcsError::MerkleVerificationFailed { block, reason })?;
+            ParsedOpening::Ext {
+                columns,
+                width,
+                siblings,
+            } => {
+                merkle_blocks.push(MerkleBlockProof {
+                    tree_index: blk_idx as u8,
+                    log_n: step.log_n(),
+                    expected_root: &rblk.root,
+                    sorted_unique_leaves: &rblk.unique_leaves,
+                    columns: MerkleLeafColumns::FlatExt {
+                        data: columns.as_slice(),
+                        width: *width,
+                    },
+                    siblings,
+                });
+                block_ids.push(blk_idx);
+            }
+            ParsedOpening::DualExt {
+                columns_g,
+                siblings_g,
+                columns_y,
+                siblings_y,
+                width,
+            } => {
+                merkle_blocks.push(MerkleBlockProof {
+                    tree_index: blk_idx as u8,
+                    log_n: step.log_n(),
+                    expected_root: &rblk.root,
+                    sorted_unique_leaves: &rblk.unique_leaves,
+                    columns: MerkleLeafColumns::FlatExt {
+                        data: columns_g.as_slice(),
+                        width: *width,
+                    },
+                    siblings: siblings_g,
+                });
+                block_ids.push(blk_idx);
+                merkle_blocks.push(MerkleBlockProof {
+                    tree_index: TREE_IDX_CANOPY_Y,
+                    log_n: step.log_n(),
+                    expected_root: &cm_root,
+                    sorted_unique_leaves: &rblk.unique_leaves,
+                    columns: MerkleLeafColumns::FlatExt {
+                        data: columns_y.as_slice(),
+                        width: *width,
+                    },
+                    siblings: siblings_y,
+                });
+                block_ids.push(blk_idx);
+            }
+        }
+    }
+    let batch_work =
+        verify_multiproofs_batch::<H, E>(params_id, &merkle_blocks).map_err(|(idx, reason)| {
+            PcsError::MerkleVerificationFailed {
+                block: block_ids[idx],
+                reason,
+            }
+        })?;
+    merkle_work.add_assign(batch_work);
     let merkle_verify_ms = t_merkle.elapsed().as_secs_f64() * 1000.0;
 
     // Phase 3: Domain operations — fold verified columns, replay w_run & pins, and directly
     // verify all terminal MLE, Horner, and deferred equations against explicit g.
     let t_dom = Instant::now();
-    let rs_weights_all: Vec<Vec<E>> = recorded_blocks
-        .iter()
-        .map(|rblk| {
-            let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
-            eq_table(&rs)
-        })
-        .collect();
-
     let unique_folded_all: Vec<Vec<E>> = (0..num_blocks)
         .map(|blk_idx| {
-            let weights = &rs_weights_all[blk_idx];
+            let rblk = &recorded_blocks[blk_idx];
             match &parsed_openings[blk_idx] {
-                ParsedOpening::Base { columns, width, .. } => columns
-                    .chunks_exact(*width)
-                    .map(|col| dot_col_f(col, weights))
-                    .collect(),
-                ParsedOpening::Ext { columns, width, .. } => columns
-                    .chunks_exact(*width)
-                    .map(|col| dot_col_k(col, weights))
-                    .collect(),
+                ParsedOpening::Base { columns, width, .. } => {
+                    let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
+                    let weights = eq_table(&rs);
+                    columns
+                        .chunks_exact(*width)
+                        .map(|col| dot_col_f(col, &weights))
+                        .collect()
+                }
+                ParsedOpening::Ext { columns, width, .. } => {
+                    let rs: Vec<E> = rblk.folds.iter().map(|f| f.beta).collect();
+                    let weights = eq_table(&rs);
+                    columns
+                        .chunks_exact(*width)
+                        .map(|col| dot_col_k(col, &weights))
+                        .collect()
+                }
+                ParsedOpening::DualExt {
+                    columns_g,
+                    columns_y,
+                    width,
+                    ..
+                } => {
+                    let r0 = rblk.folds[0].beta;
+                    let phys_rs: Vec<E> = rblk.folds[1..].iter().map(|f| f.beta).collect();
+                    let phys_weights = eq_table(&phys_rs);
+                    columns_g
+                        .chunks_exact(*width)
+                        .zip(columns_y.chunks_exact(*width))
+                        .map(|(col_g, col_y)| {
+                            lerp(
+                                dot_col_k(col_g, &phys_weights),
+                                dot_col_k(col_y, &phys_weights),
+                                r0,
+                            )
+                        })
+                        .collect()
+                }
             }
         })
         .collect();
@@ -418,8 +612,9 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
         block_folded_queries.push(vals);
     }
 
+    let term_cap = if plan.canopy.is_some() { 1024 } else { 512 };
     let mut w_run = y;
-    let mut terms: Vec<DeferredTerm<E>> = Vec::with_capacity(512);
+    let mut terms: Vec<DeferredTerm<E>> = Vec::with_capacity(term_cap);
     terms.push(DeferredTerm {
         coeff: E::ONE,
         start_chal: 0,
@@ -468,28 +663,107 @@ pub fn verify_bytes_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
         if blk_idx + 1 < num_blocks {
             let next_rblk = &recorded_blocks[blk_idx + 1];
             let gamma = rblk.gamma_shift.expect("non-final block has gamma_shift");
-            let mut g_pow = gamma;
 
-            for (a, v) in &pins {
-                terms.push(DeferredTerm {
-                    coeff: g_pow,
-                    start_chal: chal_offset,
-                    kind: DeferredKind::Eq(a.clone()),
-                });
-                w_run += g_pow * *v;
-                g_pow *= gamma;
+            if blk_idx == 0
+                && let Some(can) = &plan.canopy
+            {
+                // Embed block-0 Eq deferred terms onto the even half of W = (g, Z).
+                for term in &mut terms {
+                    match &mut term.kind {
+                        DeferredKind::Eq(a) => {
+                            let insert_pos = chal_offset - term.start_chal;
+                            a.insert(insert_pos, E::ZERO);
+                        }
+                        DeferredKind::Pow(_) | DeferredKind::Basis(_) => {
+                            unreachable!("block 0 produces only Eq deferred terms");
+                        }
+                    }
+                }
+
+                let beta_1_0 = all_challenges[chal_offset];
+                let one_minus_beta_1_0 = E::ONE - beta_1_0;
+                let mut g_pow = gamma;
+
+                // (a) Old block-0 pins on even half (select bit = 0).
+                for (a, v) in &pins {
+                    let mut ext_a = Vec::with_capacity(a.len() + 1);
+                    ext_a.push(E::ZERO);
+                    ext_a.extend_from_slice(a);
+                    terms.push(DeferredTerm {
+                        coeff: g_pow,
+                        start_chal: chal_offset,
+                        kind: DeferredKind::Eq(ext_a),
+                    });
+                    w_run += g_pow * *v;
+                    g_pow *= gamma;
+                }
+                // (b) Block-0 shift queries on even half: scale by (1 - beta_{1,0}), fold from chal_offset + 1.
+                for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
+                    let x = omega_n.exp_u64(idx as u64);
+                    let u_val = block_folded_queries[blk_idx][q_pos];
+                    terms.push(DeferredTerm {
+                        coeff: g_pow * one_minus_beta_1_0,
+                        start_chal: chal_offset + 1,
+                        kind: DeferredKind::Pow(x),
+                    });
+                    w_run += g_pow * u_val;
+                    g_pow *= gamma;
+                }
+                // (c) Early Z OOD evaluations on odd half (select bit = 1).
+                for (q_pt, &ev) in early_points.iter().zip(cm_early_evals.iter()) {
+                    let mut ext_q = Vec::with_capacity(q_pt.len() + 1);
+                    ext_q.push(E::ONE);
+                    ext_q.extend_from_slice(q_pt);
+                    terms.push(DeferredTerm {
+                        coeff: g_pow,
+                        start_chal: chal_offset,
+                        kind: DeferredKind::Eq(ext_q),
+                    });
+                    w_run += g_pow * ev;
+                    g_pow *= gamma;
+                }
+                // (d) 4 * t_0 reconstructed subtree root limbs on odd half via Basis((s << 3) | (l << 1) | 1).
+                for &idx in &rblk.query_indices {
+                    let s = idx >> can.subtree_height;
+                    let pos = forest0_roots
+                        .binary_search_by_key(&s, |&(sub_idx, _)| sub_idx)
+                        .expect("queried leaf subtree root must exist in forest0_roots");
+                    let limbs = digest_to_ext_limbs::<E>(&forest0_roots[pos].1);
+                    for (l, &limb_val) in limbs.iter().enumerate() {
+                        terms.push(DeferredTerm {
+                            coeff: g_pow,
+                            start_chal: chal_offset,
+                            kind: DeferredKind::Basis((s << 3) | (l << 1) | 1),
+                        });
+                        w_run += g_pow * limb_val;
+                        g_pow *= gamma;
+                    }
+                }
+            } else {
+                let mut g_pow = gamma;
+
+                for (a, v) in &pins {
+                    terms.push(DeferredTerm {
+                        coeff: g_pow,
+                        start_chal: chal_offset,
+                        kind: DeferredKind::Eq(a.clone()),
+                    });
+                    w_run += g_pow * *v;
+                    g_pow *= gamma;
+                }
+                for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
+                    let x = omega_n.exp_u64(idx as u64);
+                    let u_val = block_folded_queries[blk_idx][q_pos];
+                    terms.push(DeferredTerm {
+                        coeff: g_pow,
+                        start_chal: chal_offset,
+                        kind: DeferredKind::Pow(x),
+                    });
+                    w_run += g_pow * u_val;
+                    g_pow *= gamma;
+                }
             }
-            for (q_pos, &idx) in rblk.query_indices.iter().enumerate() {
-                let x = omega_n.exp_u64(idx as u64);
-                let u_val = block_folded_queries[blk_idx][q_pos];
-                terms.push(DeferredTerm {
-                    coeff: g_pow,
-                    start_chal: chal_offset,
-                    kind: DeferredKind::Pow(x),
-                });
-                w_run += g_pow * u_val;
-                g_pow *= gamma;
-            }
+
             pins = next_rblk
                 .init_points
                 .iter()

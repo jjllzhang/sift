@@ -13,8 +13,8 @@ use sift::algebra::poly::mle_f;
 use sift::hash::{Blake3Backend, HashBackend, Sha3Backend};
 use sift::sift::{commit, commit_ext, open, open_ext, verify_bytes, verify_bytes_ext};
 use sift::{
-    BlockKind, Commitment, DecodingRegime, Params, PcsError, Plan, PlanStep, ProtocolConfig,
-    RateSchedule,
+    BlockKind, CanopyPlan, Commitment, DecodingRegime, Params, PcsError, Plan, PlanStep,
+    ProtocolConfig, RateSchedule,
 };
 
 struct SplitMix64(u64);
@@ -80,6 +80,13 @@ fn synthetic_plan(
                 mca_exceptions: 0,
                 order: 0,
                 groups: 2,
+                loss: 0,
+                physical_b: 0,
+                trees: 1,
+                subtrees: false,
+                log2_c: 0,
+                collinearity_t: 0,
+                fresh_groups: Vec::new(),
             }
         })
         .collect();
@@ -102,6 +109,9 @@ fn synthetic_plan(
         steps,
         field_draws: [0, 0],
         security: 100.0,
+        variant_name: None,
+        authenticated_shift_fs: false,
+        canopy: None,
     };
     plan.validate().expect("synthetic plan must be valid");
     plan
@@ -346,4 +356,381 @@ fn protocol_config_end_to_end_derived_schedules() {
     let (cm, st) = cfg_k3.commit(msg).unwrap();
     let (_, proof_bytes) = cfg_k3.open(&cm, &st, &z, y).unwrap();
     cfg_k3.verify(&cm.to_bytes(), &z, y, &proof_bytes).unwrap();
+}
+
+fn synthetic_auth_standard_plan() -> Plan {
+    let steps = vec![
+        PlanStep {
+            d: 10,
+            r: 1,
+            b: 3,
+            agreement: 192,
+            t: 14,
+            kind: BlockKind::D,
+            h: 3,
+            c: 2,
+            l_bits: 16,
+            mca_exceptions: 0,
+            order: 54,
+            groups: 2,
+            loss: 3,
+            physical_b: 3,
+            trees: 1,
+            subtrees: false,
+            log2_c: 115,
+            collinearity_t: 100,
+            fresh_groups: vec![3, 2, 1],
+        },
+        PlanStep {
+            d: 7,
+            r: 3,
+            b: 2,
+            agreement: 128,
+            t: 10,
+            kind: BlockKind::D,
+            h: 2,
+            c: 2,
+            l_bits: 14,
+            mca_exceptions: 0,
+            order: 36,
+            groups: 2,
+            loss: 2,
+            physical_b: 2,
+            trees: 1,
+            subtrees: false,
+            log2_c: 114,
+            collinearity_t: 100,
+            fresh_groups: vec![2, 1],
+        },
+        PlanStep {
+            d: 5,
+            r: 5,
+            b: 2,
+            agreement: 64,
+            t: 7,
+            kind: BlockKind::S,
+            h: 2,
+            c: 0,
+            l_bits: 12,
+            mca_exceptions: 0,
+            order: 16,
+            groups: 2,
+            loss: 3,
+            physical_b: 2,
+            trees: 1,
+            subtrees: false,
+            log2_c: 114,
+            collinearity_t: 100,
+            fresh_groups: Vec::new(),
+        },
+    ];
+    let plan = Plan {
+        mode: "RBRKS".to_string(),
+        d: 10,
+        r: 1,
+        allow_large_lists: true,
+        weights: [0, 0],
+        shrink: 0,
+        z: 3,
+        tail: 0,
+        ext: 2,
+        target: 100,
+        g: 100,
+        policy: Some("mem:128g".to_string()),
+        expected_bytes: None,
+        cost: [0.0; 3],
+        steps,
+        field_draws: [0, 0],
+        security: 100.0,
+        variant_name: Some("Sift*".to_string()),
+        authenticated_shift_fs: true,
+        canopy: None,
+    };
+    plan.validate().expect("auth standard plan valid");
+    plan
+}
+
+fn synthetic_canopy_3block_plan(block1_fresh: bool) -> Plan {
+    let steps = vec![
+        PlanStep {
+            d: 10,
+            r: 1,
+            b: 3,
+            agreement: 192,
+            t: 50,
+            kind: BlockKind::D,
+            h: 3,
+            c: 2,
+            l_bits: 16,
+            mca_exceptions: 0,
+            order: 56,
+            groups: 2,
+            loss: 4,
+            physical_b: 3,
+            trees: 1,
+            subtrees: true,
+            log2_c: 122,
+            collinearity_t: 100,
+            fresh_groups: vec![3, 2, 1],
+        },
+        PlanStep {
+            d: 8,
+            r: 3,
+            b: 3,
+            agreement: 128,
+            t: 9,
+            kind: if block1_fresh {
+                BlockKind::D
+            } else {
+                BlockKind::S
+            },
+            h: 3,
+            c: if block1_fresh { 2 } else { 0 },
+            l_bits: 14,
+            mca_exceptions: 0,
+            order: 16,
+            groups: 2,
+            loss: 3,
+            physical_b: 2,
+            trees: 2,
+            subtrees: false,
+            log2_c: 114,
+            collinearity_t: 100,
+            fresh_groups: if block1_fresh {
+                vec![2, 2, 1]
+            } else {
+                Vec::new()
+            },
+        },
+        PlanStep {
+            d: 5,
+            r: 5,
+            b: 2,
+            agreement: 64,
+            t: 7,
+            kind: BlockKind::S,
+            h: 2,
+            c: 0,
+            l_bits: 12,
+            mca_exceptions: 0,
+            order: 10,
+            groups: 2,
+            loss: 3,
+            physical_b: 2,
+            trees: 1,
+            subtrees: false,
+            log2_c: 114,
+            collinearity_t: 100,
+            fresh_groups: Vec::new(),
+        },
+    ];
+    let plan = Plan {
+        mode: "RBRKS".to_string(),
+        d: 10,
+        r: 1,
+        allow_large_lists: true,
+        weights: [0, 0],
+        shrink: 0,
+        z: 3,
+        tail: 0,
+        ext: 2,
+        target: 100,
+        g: 100,
+        policy: Some("mem:128g".to_string()),
+        expected_bytes: None,
+        cost: [0.0; 3],
+        steps,
+        field_draws: [0, 0],
+        security: 100.0,
+        variant_name: Some("Sift* with Canopy".to_string()),
+        authenticated_shift_fs: true,
+        canopy: Some(CanopyPlan {
+            h_z: 3,
+            z_groups: 2,
+            subtree_height: 3,
+            limbs_per_digest: 4,
+        }),
+    };
+    plan.validate().expect("canopy 3-block plan valid");
+    plan
+}
+
+fn synthetic_canopy_2block_plan(block1_fresh: bool) -> Plan {
+    let steps = vec![
+        PlanStep {
+            d: 8,
+            r: 1,
+            b: 3,
+            agreement: 44,
+            t: 24,
+            kind: BlockKind::D,
+            h: 2,
+            c: 2,
+            l_bits: 12,
+            mca_exceptions: 0,
+            order: 36,
+            groups: 2,
+            loss: 2,
+            physical_b: 3,
+            trees: 1,
+            subtrees: true,
+            log2_c: 115,
+            collinearity_t: 50,
+            fresh_groups: vec![2, 2, 1],
+        },
+        PlanStep {
+            d: 6,
+            r: 3,
+            b: 3,
+            agreement: 28,
+            t: 8,
+            kind: if block1_fresh {
+                BlockKind::D
+            } else {
+                BlockKind::S
+            },
+            h: 2,
+            c: if block1_fresh { 2 } else { 0 },
+            l_bits: 12,
+            mca_exceptions: 0,
+            order: 10,
+            groups: 2,
+            loss: 2,
+            physical_b: 2,
+            trees: 2,
+            subtrees: false,
+            log2_c: 114,
+            collinearity_t: 50,
+            fresh_groups: if block1_fresh {
+                vec![2, 1, 1]
+            } else {
+                Vec::new()
+            },
+        },
+    ];
+    let plan = Plan {
+        mode: "RBRKS".to_string(),
+        d: 8,
+        r: 1,
+        allow_large_lists: true,
+        weights: [0, 0],
+        shrink: 0,
+        z: 3,
+        tail: 0,
+        ext: 2,
+        target: 100,
+        g: 100,
+        policy: Some("mem:128g".to_string()),
+        expected_bytes: None,
+        cost: [0.0; 3],
+        steps,
+        field_draws: [0, 0],
+        security: 100.0,
+        variant_name: Some("Sift* with Canopy".to_string()),
+        authenticated_shift_fs: true,
+        canopy: Some(CanopyPlan {
+            h_z: 2,
+            z_groups: 2,
+            subtree_height: 3,
+            limbs_per_digest: 4,
+        }),
+    };
+    plan.validate().expect("canopy 2-block plan valid");
+    plan
+}
+
+fn verify_v4_plan_against_naive<H: HashBackend>(plan: &Plan, seed: u64, expect_b0_dups: bool) {
+    let mut rng = SplitMix64(seed);
+    let msg: Vec<F> = (0..(1usize << plan.d)).map(|_| rng.next_f()).collect();
+    let z: Vec<K2> = (0..plan.d).map(|_| rng.next_ext::<K2>()).collect();
+    let y = mle_f(&msg, &z);
+
+    let (cm, st, cm_m) = commit_ext::<H, K2>(plan, msg.clone()).expect("commit must pass");
+    let cm_bytes = cm.to_bytes();
+    assert_eq!(cm_bytes.len(), Commitment::<K2>::expected_bytes_ext(plan));
+
+    let (proof, proof_bytes, open_m) = open_ext::<H, K2>(&cm, &st, &z, y).expect("open must pass");
+    assert!(proof.authenticated_shift_fs);
+    assert_eq!(proof.terminal_g.len(), 1usize << plan.z);
+
+    let naive_ts = check_matches_naive_ext::<H, K2>(plan, &msg, &z, y, &cm, &proof);
+    let v1 = verify_bytes_ext::<H, K2>(plan, &cm_bytes, &z, y, &proof_bytes)
+        .expect("single-threaded verify must pass");
+
+    // Exact transcript synchronization across prover, verifier, and naive oracle.
+    assert_eq!(v1.final_link_hex, open_m.final_link_hex);
+    assert_eq!(v1.final_round_index, open_m.final_round_index);
+    assert_eq!(v1.final_round_index, naive_ts.round_index);
+    assert_eq!(
+        v1.fs_requests,
+        cm_m.commit_fs_requests + open_m.open_fs_requests
+    );
+    assert_eq!(v1.fs_requests, naive_ts.fs_requests);
+    assert_eq!(v1.total_compressed_draws, open_m.total_compressed_draws);
+    assert_eq!(v1.total_compressed_draws, naive_ts.field_draws_compressed);
+    assert_eq!(v1.total_shift_bits, open_m.total_shift_bits);
+    assert_eq!(v1.total_shift_bits, naive_ts.shift_index_bits);
+
+    if expect_b0_dups {
+        assert!(
+            v1.unique_leaves_per_block[0] < plan.steps[0].t,
+            "expected duplicate block-0 query indices to exercise repeated subtree-limb batching"
+        );
+    }
+
+    // Exact zero-framing wire length check.
+    let eb = ext_bytes::<K2>();
+    let mut expected_proof_bytes = (1usize << plan.z) * eb;
+    for (i, step) in plan.steps.iter().enumerate() {
+        if i > 0 {
+            expected_proof_bytes += 32 + eb * step.h;
+        }
+        expected_proof_bytes += step.b * (2 + step.h + 2 * step.c) * eb;
+        let leaf_elem_bytes = if i == 0 { BASE_BYTES } else { eb };
+        expected_proof_bytes += v1.unique_leaves_per_block[i]
+            * step.num_trees()
+            * step.physical_width()
+            * leaf_elem_bytes;
+        expected_proof_bytes += v1.siblings_per_block[i] * 32;
+    }
+    assert_eq!(proof_bytes.len(), expected_proof_bytes);
+
+    // Analytic draw & commitment byte alignment + measured verifier hash completeness.
+    let analytic = plan.analytic_summary().expect("analytic_summary");
+    assert_eq!(v1.total_compressed_draws, analytic.computed_field_draws[1]);
+    assert_eq!(cm_bytes.len(), analytic.expected_commit_bytes);
+    assert_eq!(
+        v1.total_verifier_hashes,
+        v1.merkle_total_nodes + v1.fs_hash_calls
+    );
+    let expected_leaf_hashes: u64 = plan
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (v1.unique_leaves_per_block[i] * s.num_trees()) as u64)
+        .sum();
+    assert_eq!(v1.merkle_leaf_hashes, expected_leaf_hashes);
+}
+
+#[test]
+fn matches_naive_authenticated_shift_and_canopy() {
+    verify_field_parameters().expect("field parameters valid");
+
+    let std_plan = synthetic_auth_standard_plan();
+    verify_v4_plan_against_naive::<Blake3Backend>(&std_plan, 0x4101, false);
+    verify_v4_plan_against_naive::<Sha3Backend>(&std_plan, 0x4102, false);
+
+    let canopy_s = synthetic_canopy_3block_plan(false);
+    verify_v4_plan_against_naive::<Blake3Backend>(&canopy_s, 0x4201, true);
+    verify_v4_plan_against_naive::<Sha3Backend>(&canopy_s, 0x4202, true);
+
+    let canopy_d = synthetic_canopy_3block_plan(true);
+    verify_v4_plan_against_naive::<Blake3Backend>(&canopy_d, 0x4301, true);
+    verify_v4_plan_against_naive::<Sha3Backend>(&canopy_d, 0x4302, true);
+
+    let canopy_2b_s = synthetic_canopy_2block_plan(false);
+    verify_v4_plan_against_naive::<Blake3Backend>(&canopy_2b_s, 0x4401, true);
+
+    let canopy_2b_d = synthetic_canopy_2block_plan(true);
+    verify_v4_plan_against_naive::<Sha3Backend>(&canopy_2b_d, 0x4402, true);
 }

@@ -4,6 +4,7 @@ use crate::algebra::field::{
 };
 use crate::hash::{Digest, HashBackend, TAG_FS_CHALLENGE, TAG_FS_LINK, TAG_FS_REQUEST};
 use crate::sift::params::{PlanError, balanced_group_sizes};
+use crate::sift::proof::BlockOpening;
 use std::marker::PhantomData;
 
 /// Legacy slack constant kept for API compatibility (current `sample_k_vec` uses exact unbiased
@@ -19,6 +20,7 @@ const FS_COUNTER_BATCH: usize = 16;
 #[repr(u8)]
 pub enum StepTag {
     CommitSeed = 0x20,
+    CanopyEarlySeed = 0x21,
     FoldFreshPoints = 0x22,
     FoldChallenge = 0x23,
     FoldFreshBatch = 0x24,
@@ -40,6 +42,8 @@ pub enum MsgTag {
     Slopes = 0x35,
     FreshPairs = 0x36,
     TerminalVec = 0x37,
+    EarlyEvalVec = 0x38,
+    ShiftOpening = 0x39,
 }
 
 /// Snapshot of transcript synchronization state and Fiat-Shamir work counters.
@@ -86,12 +90,17 @@ impl<H: HashBackend> Transcript<H> {
         }
     }
 
-    /// Resume an opening transcript directly from the commitment seed's predecessor link (round 1).
-    pub fn from_commit_link(params_hash: Digest, commit_link: Digest) -> Self {
+    /// Resume an opening transcript directly from the commitment phase's predecessor link
+    /// and round index (`1` for standard commitments, `2` for Canopy commitments).
+    pub fn from_commit_state(
+        params_hash: Digest,
+        commit_link: Digest,
+        commit_round_index: u32,
+    ) -> Self {
         Self {
             params_hash,
             prev_link: commit_link,
-            round_index: 1,
+            round_index: commit_round_index,
             pending_msgs: Vec::with_capacity(4096),
             fs_requests: 0,
             fs_hash_calls: 0,
@@ -100,6 +109,11 @@ impl<H: HashBackend> Transcript<H> {
             shift_index_bits: 0,
             _marker: PhantomData,
         }
+    }
+
+    /// Resume an opening transcript directly from the commitment seed's predecessor link (round 1).
+    pub fn from_commit_link(params_hash: Digest, commit_link: Digest) -> Self {
+        Self::from_commit_state(params_hash, commit_link, 1)
     }
 
     pub fn state(&self) -> TranscriptState {
@@ -169,6 +183,24 @@ impl<H: HashBackend> Transcript<H> {
             ext_extend_le(p0, &mut self.pending_msgs);
             ext_extend_le(p1, &mut self.pending_msgs);
         }
+    }
+
+    /// Absorb a structured opening's exact canonical wire bytes before sampling `ShiftBatch`.
+    pub fn absorb_opening<E: ExtensionField<Goldilocks>>(&mut self, opening: &BlockOpening<E>) {
+        let byte_len = opening.serialized_len();
+        self.pending_msgs.push(MsgTag::ShiftOpening as u8);
+        self.pending_msgs
+            .extend_from_slice(&(byte_len as u64).to_le_bytes());
+        self.pending_msgs.reserve(byte_len);
+        let before = self.pending_msgs.len();
+        opening.write_bytes(&mut self.pending_msgs);
+        debug_assert_eq!(self.pending_msgs.len() - before, byte_len);
+    }
+
+    /// Absorb a verified canonical opening byte slice directly (zero-copy verifier counterpart
+    /// to [`Transcript::absorb_opening`]).
+    pub fn absorb_shift_opening_bytes(&mut self, opening_bytes: &[u8]) {
+        self.absorb_raw(MsgTag::ShiftOpening, opening_bytes);
     }
 
     /// Finalize one logical random-oracle request, advancing `prev_link` and `round_index`
