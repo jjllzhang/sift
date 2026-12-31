@@ -212,7 +212,7 @@ pub fn check_matches_naive_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
     } else {
         let tree0 = MerkleTree::<H>::build_f(0, params_id, &naive_table0_f, step0.width());
         assert_eq!(cm.root, tree0.root(), "block 0 root mismatch");
-        assert!(cm.early_evals.is_empty());
+        assert_eq!(cm.early_evals, [] as [E; 0]);
         transcript.absorb_root(&cm.root);
         (None, None, None, Vec::new())
     };

@@ -263,7 +263,7 @@ fn frozen_three_profile_parameters_validate_and_match_analytics() {
                     assert!((1..=step.d - 1 - fold_idx).contains(&fg));
                 }
             } else {
-                assert!(step.fresh_groups.is_empty());
+                assert_eq!(step.fresh_groups, [] as [usize; 0]);
             }
             assert!(step.physical_table_bytes_for_ext(blk_idx == 0, plan.ext) <= MEM_128G_BYTES);
         }

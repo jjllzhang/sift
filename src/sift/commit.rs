@@ -32,7 +32,7 @@ fn pack_subtree_roots_to_z<E: ExtensionField<Goldilocks>>(subroots: &[Digest]) -
             });
         return z_vec;
     }
-    for (dst, digest) in z_vec.chunks_exact_mut(4).zip(subroots.iter()) {
+    for (dst, digest) in z_vec.as_chunks_mut::<4>().0.iter_mut().zip(subroots.iter()) {
         let limbs = digest_to_ext_limbs::<E>(digest);
         dst.copy_from_slice(&limbs);
     }

@@ -89,13 +89,23 @@ fn interleave_ext<E: ExtensionField<Goldilocks>>(even: &[E], odd: &[E]) -> Vec<E
                     pair[1].write(od);
                 });
         } else {
-            for (pair, (&ev, &od)) in uninit.chunks_exact_mut(2).zip(even.iter().zip(odd.iter())) {
+            for (pair, (&ev, &od)) in uninit
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(even.iter().zip(odd.iter()))
+            {
                 pair[0].write(ev);
                 pair[1].write(od);
             }
         }
         #[cfg(not(feature = "parallel"))]
-        for (pair, (&ev, &od)) in uninit.chunks_exact_mut(2).zip(even.iter().zip(odd.iter())) {
+        for (pair, (&ev, &od)) in uninit
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(even.iter().zip(odd.iter()))
+        {
             pair[0].write(ev);
             pair[1].write(od);
         }
