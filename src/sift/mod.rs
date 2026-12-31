@@ -13,12 +13,13 @@ use std::marker::PhantomData;
 
 pub use commit::{commit, commit_ext};
 pub use params::{
-    AnalyticSummary, BlockKind, DecodingRegime, MEM_128G_BYTES, Params, Plan, PlanError, PlanStep,
-    RateSchedule,
+    AnalyticSummary, BlockKind, CanopyPlan, DecodingRegime, FrozenCertificate, MEM_128G_BYTES,
+    Params, Plan, PlanError, PlanStep, ProfileBlockRecord, ProfileRecord, ProfileVariant,
+    RateSchedule, load_profile_plan, load_profile_records, select_profile_record,
 };
 pub use proof::{
-    BlockMsg, BlockOpening, CommitMetrics, Commitment, FoldRoundMsg, OpenMetrics, PcsError, Proof,
-    ProverState, VerifyMetrics,
+    BlockMsg, BlockOpening, CanopyProverState, CommitMetrics, Commitment, FoldRoundMsg,
+    OpenMetrics, PcsError, Proof, ProverState, VerifyMetrics,
 };
 pub use prover::{open, open_ext};
 pub use verifier::{verify_bytes, verify_bytes_ext};

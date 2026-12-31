@@ -64,7 +64,8 @@ pub mod transcript;
 mod utils;
 
 pub use sift::{
-    AnalyticSummary, BlockKind, CommitMetrics, Commitment, DecodingRegime, MEM_128G_BYTES,
-    OpenMetrics, Params, PcsError, Plan, PlanError, PlanStep, Proof, ProtocolConfig, ProverState,
-    RateSchedule, VerifyMetrics,
+    AnalyticSummary, BlockKind, CanopyPlan, CommitMetrics, Commitment, DecodingRegime,
+    MEM_128G_BYTES, OpenMetrics, Params, PcsError, Plan, PlanError, PlanStep, ProfileRecord,
+    ProfileVariant, Proof, ProtocolConfig, ProverState, RateSchedule, VerifyMetrics,
+    load_profile_plan, load_profile_records, select_profile_record,
 };
