@@ -1,9 +1,9 @@
-//! Command-line demo: derive a Sift schedule, commit, open, and verify one multilinear evaluation.
+//! Command-line demo: derive or load a Sift schedule, commit, open, and verify one multilinear evaluation.
 
 use clap::Parser;
 use serde::Serialize;
 use sift::{
-    DecodingRegime, Params, Plan, ProtocolConfig, RateSchedule,
+    DecodingRegime, Params, Plan, ProfileVariant, ProtocolConfig, RateSchedule,
     algebra::{
         field::{
             CUBIC_EXT_DEGREE, EXT_DEGREE, ExtensionField, F, Goldilocks, K2, K3,
@@ -12,6 +12,7 @@ use sift::{
         poly::mle_f,
     },
     hash::{Blake3Backend, HashBackend, Sha3Backend},
+    load_profile_plan,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -32,6 +33,23 @@ fn parse_u64_seed(s: &str) -> Result<u64, String> {
             .parse::<u64>()
             .map_err(|e| format!("invalid decimal seed '{s}': {e}"))
     }
+}
+
+/// Read process peak resident set size (`VmHWM`) in MiB from Linux `/proc/self/status`,
+/// falling back to `0.0` when unavailable.
+fn read_vm_hwm_mib() -> f64 {
+    let Ok(status) = fs::read_to_string("/proc/self/status") else {
+        return 0.0;
+    };
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:")
+            && let Some(kib_str) = rest.split_whitespace().next()
+            && let Ok(kib) = kib_str.parse::<f64>()
+        {
+            return kib / 1024.0;
+        }
+    }
+    0.0
 }
 
 #[derive(Parser, Debug)]
@@ -78,6 +96,14 @@ struct Args {
     #[arg(long = "plan")]
     plan_file: Option<PathBuf>,
 
+    /// Optional path to a three-profile JSON parameter table (e.g., `data/parameters.json`).
+    #[arg(long = "profiles")]
+    profiles_file: Option<PathBuf>,
+
+    /// Profile variant to select from `--profiles`: `sift`, `sift-star`, or `canopy`.
+    #[arg(long = "variant")]
+    variant: Option<ProfileVariant>,
+
     /// Optional Rayon worker thread count (effective when built with the `parallel` feature).
     #[arg(long = "threads")]
     threads: Option<usize>,
@@ -86,7 +112,7 @@ struct Args {
     #[arg(long = "seed", value_parser = parse_u64_seed, default_value = "0x51f7")]
     seed: u64,
 
-    /// Optional path to write structured JSON metrics (timings, proof sizes, and verifier hashes).
+    /// Optional path to write structured JSON metrics (timings, proof sizes, RSS, and verifier hashes).
     #[arg(long = "out-json")]
     out_json: Option<PathBuf>,
 }
@@ -134,7 +160,9 @@ impl FromStr for AvailableHash {
 #[derive(Debug, Serialize)]
 struct RunSummary {
     hash: &'static str,
+    field: &'static str,
     ext_degree: usize,
+    variant: Option<String>,
     num_variables: usize,
     rate: usize,
     initial_rate_den: usize,
@@ -147,6 +175,7 @@ struct RunSummary {
     r_schedule: Vec<usize>,
     b_schedule: Vec<usize>,
     log_n_schedule: Vec<usize>,
+    largest_raw_table_mib: f64,
     threads: usize,
     verifier_reps: usize,
     seed: u64,
@@ -155,6 +184,8 @@ struct RunSummary {
     open_bytes: usize,
     total_bytes: usize,
     total_kib: f64,
+    peak_rss_after_commit_mib: f64,
+    peak_rss_total_mib: f64,
     derive_ms: f64,
     commit_total_ms: f64,
     commit_encoding_ms: f64,
@@ -173,12 +204,25 @@ struct RunSummary {
     verify_avg_parse_transcript_ms: f64,
     verify_avg_merkle_ms: f64,
     verify_avg_domain_ops_ms: f64,
+    verify_merkle_leaf_hashes: u64,
+    verify_merkle_internal_hashes: u64,
     verify_merkle_nodes: u64,
     verify_merkle_perms: u64,
     verify_fs_hashes: u64,
     verify_fs_perms: u64,
     verify_total_hashes: u64,
     verify_total_perms: u64,
+    prover_fs_requests: u64,
+    prover_compressed_draws: u64,
+    prover_shift_bits: u64,
+    prover_final_round_index: u32,
+    prover_final_link_hex: String,
+    verify_fs_requests: u64,
+    verify_compressed_draws: u64,
+    verify_shift_bits: u64,
+    verify_final_round_index: u32,
+    verify_final_link_hex: String,
+    transcript_sync_ok: bool,
 }
 
 fn active_threads() -> usize {
@@ -192,10 +236,41 @@ fn active_threads() -> usize {
     }
 }
 
+fn check_explicit_field_compat(field: AvailableField, plan: &Plan) {
+    match (field, plan.ext) {
+        (AvailableField::Goldilocks2, ext) if ext != EXT_DEGREE => {
+            panic!("selected plan has ext={ext}, incompatible with --field Goldilocks2");
+        }
+        (AvailableField::Goldilocks3, ext) if ext != CUBIC_EXT_DEGREE => {
+            panic!("selected plan has ext={ext}, incompatible with --field Goldilocks3");
+        }
+        _ => {}
+    }
+}
+
 fn select_plan(args: &Args) -> Plan {
+    assert!(
+        !(args.plan_file.is_some() && args.profiles_file.is_some()),
+        "--plan and --profiles are mutually exclusive"
+    );
+    if let Some(path) = &args.profiles_file {
+        let variant = args
+            .variant
+            .expect("--variant <sift|sift-star|canopy> is required with --profiles");
+        let plan = load_profile_plan(path, variant, args.num_variables, args.rate)
+            .unwrap_or_else(|e| panic!("failed to load profile from {}: {e}", path.display()));
+        check_explicit_field_compat(args.field, &plan);
+        return plan;
+    }
+    assert!(
+        args.variant.is_none(),
+        "--variant requires --profiles <path>"
+    );
     if let Some(path) = &args.plan_file {
-        return Plan::from_json_file(path)
+        let plan = Plan::from_json_file(path)
             .unwrap_or_else(|e| panic!("failed to load plan {}: {e}", path.display()));
+        check_explicit_field_compat(args.field, &plan);
+        return plan;
     }
 
     let params = Params {
@@ -285,9 +360,14 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
     let d = plan_ref.d;
     let num_coeffs = config.vector_size();
     let reps = args.verifier_repetitions.max(1);
+    let field_name = match plan_ref.ext {
+        EXT_DEGREE => "Goldilocks2",
+        CUBIC_EXT_DEGREE => "Goldilocks3",
+        _ => "Unknown",
+    };
 
     println!("=========================================");
-    println!("Sift PCS (derived in {derive_time:.1?})");
+    println!("Sift PCS (prepared in {derive_time:.1?})");
     print!("{config}");
     println!("=========================================");
 
@@ -305,6 +385,7 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
     let value = mle_f(&witness, &point);
 
     let (commitment, state, cm_m) = config.commit_with_metrics(witness).expect("commit failed");
+    let peak_rss_after_commit_mib = read_vm_hwm_mib();
     let commitment_bytes = commitment.to_bytes();
 
     let (_proof, proof_bytes, open_m) = config
@@ -342,23 +423,57 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
         last_verify = Some(vm);
     }
     let verify_elapsed = t_verify.elapsed();
+    let peak_rss_total_mib = read_vm_hwm_mib();
     let vm = last_verify.expect("reps >= 1");
     let avg_verify_ms = (verify_elapsed.as_secs_f64() * 1000.0) / reps as f64;
+
+    let transcript_sync_ok = vm.final_link_hex == open_m.final_link_hex
+        && vm.final_round_index == open_m.final_round_index
+        && vm.fs_requests == cm_m.commit_fs_requests + open_m.open_fs_requests
+        && vm.total_compressed_draws == open_m.total_compressed_draws
+        && vm.total_shift_bits == open_m.total_shift_bits;
+    assert!(
+        transcript_sync_ok,
+        "prover/verifier transcript final state mismatch: prover=({}, round={}, req={}, draws={}, bits={}) vs verifier=({}, round={}, req={}, draws={}, bits={})",
+        open_m.final_link_hex,
+        open_m.final_round_index,
+        cm_m.commit_fs_requests + open_m.open_fs_requests,
+        open_m.total_compressed_draws,
+        open_m.total_shift_bits,
+        vm.final_link_hex,
+        vm.final_round_index,
+        vm.fs_requests,
+        vm.total_compressed_draws,
+        vm.total_shift_bits,
+    );
 
     println!(
         "Verifier time: {:.2?} (avg over {reps} reps)",
         verify_elapsed / reps as u32
     );
     println!(
-        "Verifier hash: {:.2}k ({})",
+        "Verifier hash: {:.2}k ({}; merkle={}, fs={})",
         vm.total_verifier_hashes as f64 / 1000.0,
         H::NAME,
+        vm.merkle_total_nodes,
+        vm.fs_hash_calls,
+    );
+    println!(
+        "Peak VmHWM:    {peak_rss_after_commit_mib:.2} MiB after commit, {peak_rss_total_mib:.2} MiB total",
+    );
+    println!(
+        "Transcript:    sync={transcript_sync_ok} (round={}, link={}..)",
+        vm.final_round_index,
+        &vm.final_link_hex[..16],
     );
 
     if let Some(out_path) = &args.out_json {
+        let largest_raw_table_mib = plan_ref.largest_raw_table_bytes() as f64 / (1024.0 * 1024.0);
         let summary = RunSummary {
             hash: H::NAME,
+            field: field_name,
             ext_degree: plan_ref.ext,
+            variant: plan_ref.variant_name.clone(),
             num_variables: plan_ref.d,
             rate: plan_ref.r,
             initial_rate_den: 1usize << plan_ref.r,
@@ -375,6 +490,7 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
             r_schedule: plan_ref.steps.iter().map(|s| s.r).collect(),
             b_schedule: plan_ref.steps.iter().map(|s| s.b).collect(),
             log_n_schedule: plan_ref.steps.iter().map(|s| s.log_n()).collect(),
+            largest_raw_table_mib,
             threads: active_threads(),
             verifier_reps: reps,
             seed: args.seed,
@@ -383,6 +499,8 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
             open_bytes: proof_bytes.len(),
             total_bytes,
             total_kib: total_bytes as f64 / 1024.0,
+            peak_rss_after_commit_mib,
+            peak_rss_total_mib,
             derive_ms: derive_time.as_secs_f64() * 1000.0,
             commit_total_ms: cm_m.total_ms,
             commit_encoding_ms: cm_m.encoding_ms,
@@ -401,12 +519,25 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
             verify_avg_parse_transcript_ms: sum_parse_ms / reps as f64,
             verify_avg_merkle_ms: sum_merkle_ms / reps as f64,
             verify_avg_domain_ops_ms: sum_domain_ms / reps as f64,
+            verify_merkle_leaf_hashes: vm.merkle_leaf_hashes,
+            verify_merkle_internal_hashes: vm.merkle_internal_hashes,
             verify_merkle_nodes: vm.merkle_total_nodes,
             verify_merkle_perms: vm.merkle_total_perms,
             verify_fs_hashes: vm.fs_hash_calls,
             verify_fs_perms: vm.fs_perms,
             verify_total_hashes: vm.total_verifier_hashes,
             verify_total_perms: vm.total_verifier_perms,
+            prover_fs_requests: cm_m.commit_fs_requests + open_m.open_fs_requests,
+            prover_compressed_draws: open_m.total_compressed_draws,
+            prover_shift_bits: open_m.total_shift_bits,
+            prover_final_round_index: open_m.final_round_index,
+            prover_final_link_hex: open_m.final_link_hex,
+            verify_fs_requests: vm.fs_requests,
+            verify_compressed_draws: vm.total_compressed_draws,
+            verify_shift_bits: vm.total_shift_bits,
+            verify_final_round_index: vm.final_round_index,
+            verify_final_link_hex: vm.final_link_hex,
+            transcript_sync_ok,
         };
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()
@@ -418,5 +549,44 @@ fn run_sift<H: HashBackend, E: ExtensionField<Goldilocks>>(
         fs::write(out_path, format!("{json}\n"))
             .unwrap_or_else(|e| panic!("failed to write {}: {e}", out_path.display()));
         println!("Saved JSON:    {}", out_path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn cli_profile_selection_and_vm_hwm() {
+        let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/parameters.json");
+        for (slug, expected_name) in [
+            ("sift", "Sift"),
+            ("sift-star", "Sift*"),
+            ("canopy", "Sift* with Canopy"),
+        ] {
+            let args = Args::try_parse_from([
+                "main",
+                "--profiles",
+                profiles.to_str().unwrap(),
+                "--variant",
+                slug,
+                "-d",
+                "20",
+                "-r",
+                "1",
+                "-f",
+                "Goldilocks2",
+                "--hash",
+                "Blake3",
+            ])
+            .expect("CLI args must parse");
+            let plan = select_plan(&args);
+            assert_eq!(plan.variant_name.as_deref(), Some(expected_name));
+            assert!(plan.authenticated_shift_fs);
+            assert_eq!(plan.canopy.is_some(), slug == "canopy");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(read_vm_hwm_mib() > 0.0);
     }
 }
