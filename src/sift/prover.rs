@@ -26,7 +26,31 @@ use std::time::Instant;
 
 enum CurMessage<'a, E: ExtensionField<Goldilocks>> {
     Base(&'a [F]),
+    /// Borrow `message` directly from `OwnedTable::OwnedExt` on the first fold after a rate switch.
+    TableExt,
     Ext(Vec<E>),
+}
+
+enum CurMessageRef<'a, E: ExtensionField<Goldilocks>> {
+    Base(&'a [F]),
+    Ext(&'a [E]),
+}
+
+#[inline]
+fn borrow_cur_msg<'a, H: HashBackend, E: ExtensionField<Goldilocks>>(
+    cur_msg: &'a CurMessage<'a, E>,
+    cur_table: &'a OwnedTable<H, E>,
+) -> CurMessageRef<'a, E> {
+    match cur_msg {
+        CurMessage::Base(m) => CurMessageRef::Base(m),
+        CurMessage::Ext(m) => CurMessageRef::Ext(m),
+        CurMessage::TableExt => match cur_table {
+            OwnedTable::OwnedExt { message, .. } => CurMessageRef::Ext(message),
+            OwnedTable::Borrowed0 | OwnedTable::OwnedDualExt { .. } => {
+                unreachable!("TableExt requires OwnedTable::OwnedExt")
+            }
+        },
+    }
 }
 
 enum OwnedTable<H: HashBackend, E: ExtensionField<Goldilocks>> {
@@ -162,18 +186,18 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
 
             // 1. Sumcheck quadratic coefficients (H_0, H_2).
             let t_sc = Instant::now();
-            let (h0, h2) = match &cur_msg {
-                CurMessage::Base(m) => sumcheck_quad_f(m, &w_vec),
-                CurMessage::Ext(m) => sumcheck_quad_k(m, &w_vec),
+            let (h0, h2) = match borrow_cur_msg(&cur_msg, &cur_table) {
+                CurMessageRef::Base(m) => sumcheck_quad_f(m, &w_vec),
+                CurMessageRef::Ext(m) => sumcheck_quad_k(m, &w_vec),
             };
             sumcheck_ms += t_sc.elapsed().as_secs_f64() * 1000.0;
 
             // 2. Persistent slopes.
             let t_fold = Instant::now();
             let suffixes: Vec<&[E]> = pins.iter().map(|(a, _)| &a[1..]).collect();
-            let slopes = match &cur_msg {
-                CurMessage::Base(m) => slopes_f(m, &suffixes),
-                CurMessage::Ext(m) => slopes_k(m, &suffixes),
+            let slopes = match borrow_cur_msg(&cur_msg, &cur_table) {
+                CurMessageRef::Base(m) => slopes_f(m, &suffixes),
+                CurMessageRef::Ext(m) => slopes_k(m, &suffixes),
             };
 
             transcript.absorb_quad(h0, h2);
@@ -188,9 +212,9 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
                     cur_d - 1,
                     ng,
                 )?;
-                let pairs = match &cur_msg {
-                    CurMessage::Base(m) => fresh_evals_f(m, &q_pts),
-                    CurMessage::Ext(m) => fresh_evals_k(m, &q_pts),
+                let pairs = match borrow_cur_msg(&cur_msg, &cur_table) {
+                    CurMessageRef::Base(m) => fresh_evals_f(m, &q_pts),
+                    CurMessageRef::Ext(m) => fresh_evals_k(m, &q_pts),
                 };
                 transcript.absorb_fresh_pairs(&pairs);
                 (q_pts, pairs)
@@ -205,9 +229,9 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
             let h1 = w_run - h0.double() - h2;
             w_run = h0 + beta * (h1 + beta * h2);
 
-            let next_msg_vec = match &cur_msg {
-                CurMessage::Base(m) => fold_f_to_k(m, beta),
-                CurMessage::Ext(m) => fold_k(m, beta),
+            let next_msg_vec = match borrow_cur_msg(&cur_msg, &cur_table) {
+                CurMessageRef::Base(m) => fold_f_to_k(m, beta),
+                CurMessageRef::Ext(m) => fold_k(m, beta),
             };
             cur_msg = CurMessage::Ext(next_msg_vec);
             w_vec = fold_k(&w_vec, beta);
@@ -265,7 +289,9 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
                     .expect("Canopy plan requires CanopyProverState");
                 let g_vec = match std::mem::replace(&mut cur_msg, CurMessage::Base(&[])) {
                     CurMessage::Ext(v) => v,
-                    CurMessage::Base(_) => unreachable!("at least one fold executes per block"),
+                    CurMessage::Base(_) | CurMessage::TableExt => {
+                        unreachable!("at least one fold executes per block")
+                    }
                 };
 
                 let (tree_g, blk_ntt_ms, blk_mk_ms) = encode_and_build_merkle_k::<H, E>(
@@ -382,16 +408,18 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
                 continue;
             }
 
-            let cur_m_slice: &[E] = match &cur_msg {
+            let next_msg = match std::mem::replace(&mut cur_msg, CurMessage::TableExt) {
                 CurMessage::Ext(v) => v,
-                CurMessage::Base(_) => unreachable!("at least one fold executes per block"),
+                CurMessage::Base(_) | CurMessage::TableExt => {
+                    unreachable!("at least one fold executes per block")
+                }
             };
 
             // Standard rate-switch sub-IOR: fix U^{(blk_idx+1)} and h_{blk_idx+1} before shift queries.
             let (next_tree, blk_ntt_ms, blk_mk_ms) = encode_and_build_merkle_k::<H, E>(
                 (blk_idx + 1) as u8,
                 st.params_id,
-                cur_m_slice,
+                &next_msg,
                 next_step.physical_b(),
                 next_step.r,
                 spare_tree_nodes.take(),
@@ -408,7 +436,7 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
                 next_step.d,
                 next_step.groups,
             )?;
-            let new_evals = mle_multi_k(cur_m_slice, &new_points);
+            let new_evals = mle_multi_k(&next_msg, &new_points);
             transcript.absorb_k_slice(MsgTag::EvalVec, &new_evals);
             reencoding_eval_ms += t_ev.elapsed().as_secs_f64() * 1000.0;
 
@@ -434,11 +462,12 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
             openings_out.push(opening);
             multiproof_ms += t_mp.elapsed().as_secs_f64() * 1000.0;
 
-            // Replace old block state and recycle its MerkleTree backing buffer when possible.
+            // Move `next_msg` into `OwnedExt` without cloning; the next block's first fold
+            // borrows it directly via `CurMessage::TableExt`.
             let prev_table = std::mem::replace(
                 &mut cur_table,
                 OwnedTable::OwnedExt {
-                    message: cur_m_slice.to_vec(),
+                    message: next_msg,
                     b: next_step.b,
                     r: next_step.r,
                     tree: next_tree,
@@ -490,13 +519,13 @@ pub fn open_ext<H: HashBackend, E: ExtensionField<Goldilocks>>(
             pins = new_points.into_iter().zip(new_evals).collect();
             folds_ms += t_batch.elapsed().as_secs_f64() * 1000.0;
         } else {
-            let cur_m_slice: &[E] = match &cur_msg {
-                CurMessage::Ext(v) => v,
-                CurMessage::Base(_) => unreachable!("at least one fold executes per block"),
-            };
-
             // Direct terminal sub-IOR: send explicit terminal vector g in E^{2^z}.
-            let terminal_g = cur_m_slice.to_vec();
+            let terminal_g = match std::mem::replace(&mut cur_msg, CurMessage::Base(&[])) {
+                CurMessage::Ext(v) => v,
+                CurMessage::Base(_) | CurMessage::TableExt => {
+                    unreachable!("at least one fold executes per block")
+                }
+            };
             debug_assert_eq!(terminal_g.len(), 1usize << plan.z);
             transcript.absorb_k_slice(MsgTag::TerminalVec, &terminal_g);
 
